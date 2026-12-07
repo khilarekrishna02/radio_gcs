@@ -283,6 +283,30 @@ def disarm():
         return jsonify({"error": str(exc)}), 502
 
 
+@app.post("/api/drone2/arm")
+def arm_drone2():
+    return _drone2_arm_disarm("ARM_REQUEST")
+
+
+@app.post("/api/drone2/disarm")
+def disarm_drone2():
+    return _drone2_arm_disarm("DISARM_REQUEST")
+
+
+def _drone2_arm_disarm(command):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or data.get("operator_confirmed") is not True:
+        return jsonify({"error": "Operator confirmation is required"}), 400
+
+    try:
+        ensure_radio(drone2_bridge, "drone2")
+        result = drone2_bridge.request(command, {"operator_confirmed": True}, timeout=15, attempts=1)
+        return jsonify({"ok": True, "message": result.get("message", "Command acknowledged."),
+                        "data": result.get("data", {})})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
 @app.post("/api/ping")
 def ping():
     try:

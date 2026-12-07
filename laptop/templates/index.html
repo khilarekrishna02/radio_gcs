@@ -443,6 +443,10 @@
                         <div style="margin-left:auto;"><button class="btn green" id="d2-start-btn" disabled>Start Mission</button></div>
                     </div>
                 </div>
+                <div class="actions" style="margin-top:12px;">
+                    <button class="btn green" id="d2-arm-btn" disabled>ARM</button>
+                    <button class="btn warn" id="d2-disarm-btn" disabled>DISARM</button>
+                </div>
             </section>
 
 
@@ -454,6 +458,12 @@
     <script>
         const $ = id => document.getElementById(id);
         let generated = false, sent = false, uploaded = false, executing = false, linkAlive = false;
+        let d2ControlBusy = false, d2ControlFresh = false, d2ArmState = 'UNKNOWN';
+
+        function updateDrone2FlightButtons() {
+            $('d2-arm-btn').disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'DISARMED';
+            $('d2-disarm-btn').disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'ARMED';
+        }
         // distance-tool state (declared here because poll() starts before the map code runs)
         let lastTel = {}, lastTargets = {}, gcsCoords = null, gcsMode = 'browser', clickMode = 'point', selectedPoint = null;
 
@@ -680,7 +690,13 @@
                 showNum('d2-lon', t2.lon, 6);
                 showNum('d2-alt', t2.alt, 1);
                 $('d2-mode').textContent = t2.mode || '—';
-                $('d2-armed').textContent = t2.armed === true ? 'ARMED' : t2.armed === false ? 'DISARMED' : '—';
+                d2ArmState = (t2.armed === true || t2.armed === 'ARMED') ? 'ARMED'
+                    : (t2.armed === false || t2.armed === 'DISARMED') ? 'DISARMED' : 'UNKNOWN';
+                $('d2-armed').textContent = d2ArmState === 'UNKNOWN' ? '—' : d2ArmState;
+                const d2TelemetryAge = Date.now() / 1000 - Number(t2.last_update);
+                d2ControlFresh = !!(d2.port_open && d2.link_age != null && d2.link_age < 6 &&
+                    t2.last_update && d2TelemetryAge < 6);
+                updateDrone2FlightButtons();
                 $('d2-status').textContent = t2.status || (t2.connected ? 'Connected' : 'Waiting…');
                 $('d2-radio-status').textContent = d2.radio_running
                     ? `Ground radio open · ${d2.radio_port}`
@@ -692,6 +708,8 @@
 
                 if (typeof updateDistances === 'function') updateDistances();
             } catch (err) {
+                d2ControlFresh = false;
+                updateDrone2FlightButtons();
                 $('radio-status').textContent = 'Website backend unavailable';
                 $('radio-dot').className = 'dot bad';
             }
@@ -1067,6 +1085,35 @@ $('d2-start-btn').addEventListener('click', async () => {
         b.disabled = !d2Uploaded;
     }
 });
+
+async function drone2ArmDisarm(action) {
+    const expected = action === 'arm' ? 'DISARMED' : 'ARMED';
+    if (d2ControlBusy || !d2ControlFresh || d2ArmState !== expected) return;
+    const message = action === 'arm'
+        ? 'Confirm Drone 2 is on the ground, the area is clear and it is safe to ARM.'
+        : 'Confirm Drone 2 has landed and it is safe to DISARM. Never disarm in flight.';
+    if (!confirm(message)) return;
+    d2ControlBusy = true;
+    updateDrone2FlightButtons();
+    try {
+        const d = await api('/api/drone2/' + action, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({operator_confirmed: true})
+        });
+        toast(d.message || 'Drone 2 command acknowledged.');
+    } catch (err) {
+        toast(err.message, 'error');
+    } finally {
+        d2ControlBusy = false;
+        d2ArmState = 'UNKNOWN';
+        updateDrone2FlightButtons();
+    }
+}
+
+$('d2-arm-btn').addEventListener('click', () => drone2ArmDisarm('arm'));
+$('d2-disarm-btn').addEventListener('click', () => drone2ArmDisarm('disarm'));
+updateDrone2FlightButtons();
 
 updateDrone2Buttons();
 </script>
