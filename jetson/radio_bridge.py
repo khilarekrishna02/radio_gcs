@@ -247,8 +247,11 @@ class RadioBridge:
                 vision.start_camera()
             else:
                 vision.stop_camera()
-            return {"camera_running": bool(vision.camera_running)}, \
-                   ("Camera started" if kind == "VISION_START" else "Camera stopped")
+            return {
+                "camera_running": bool(vision.camera_running),
+                "recording": bool(getattr(vision, "recording", False)),
+                "annotating": bool(getattr(vision, "annotating", False)),
+            }, ("Camera started (recording)" if kind == "VISION_START" else "Camera stopped; annotating video")
         if kind == "VISION_MODEL":
             vision = self.vision_thread
             if vision is None:
@@ -280,8 +283,14 @@ class RadioBridge:
                 }
                 vision = self.vision_thread
                 if vision is not None:
-                    payload["vision"] = {"camera_running": bool(vision.camera_running),
-                                         "model": getattr(vision, "model_name", None)}
+                    payload["vision"] = {
+                        "camera_running": bool(vision.camera_running),
+                        "model": getattr(vision, "model_name", None),
+                        "recording": bool(getattr(vision, "recording", False)),
+                        "annotating": bool(getattr(vision, "annotating", False)),
+                        "last_video": getattr(vision, "last_annotated_video", None),
+                        "confirmed_count": getattr(vision, "last_confirmed_count", 0),
+                    }
                 self.send("TELEMETRY", payload)
             except Exception as exc:
                 self.last_error = str(exc)

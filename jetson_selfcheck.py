@@ -112,7 +112,13 @@ def check_ports_and_config():
 def check_files():
     section("Files")
     
-    for name in ("models/bestest.pt", "models/yolov8n.pt", "models/yolov8s.pt"):
+    for name in (
+        "models/bestest.pt",
+        "models/yolov8n.pt",
+        "models/yolov8s.pt",
+        "models/aman_realsense_26m-no-p2.pt",
+        "models/bestest_realsense_finetune.pt",
+    ):
         if os.path.isfile(name):
             ok(f"{name} present ({os.path.getsize(name) / 1e6:.1f} MB)")
         else:

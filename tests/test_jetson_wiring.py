@@ -181,14 +181,26 @@ res = run(FakeBox(930, 350, 950, 370, 1), lidar=False); Sensors = _S
 assert all(r == [] for r in res)
 print("3e. on the ground, no lidar -> no geotag produced  OK")
 
-# ---------- 4. camera stop/start + shutdown ----------
+# ---------- 4. camera stop/start, model swap + shutdown ----------
 BOXES[:] = []
-gt = vision_geotag.Geotagger("fake.pt", 0.5)
-gt.stop_camera(); assert gt.camera_running is False
+models_dir = os.path.join(WORK, "models")
+os.makedirs(models_dir, exist_ok=True)
+for mname in ("bestest.pt", "aman_realsense_26m-no-p2.pt", "bestest_realsense_finetune.pt"):
+    with open(os.path.join(models_dir, mname), "wb") as mf:
+        mf.write(b"fake")
+gt = vision_geotag.Geotagger(os.path.join(models_dir, "bestest.pt"), 0.5)
+assert gt.model_name == "bestest.pt"
+assert gt.recording is True
+for mname in ("aman_realsense_26m-no-p2.pt", "bestest_realsense_finetune.pt"):
+    gt.load_model(mname)
+    assert gt.model_name == mname
+    assert gt.model.path == os.path.join(models_dir, mname)
+gt.stop_camera(); assert gt.camera_running is False and gt.recording is False
 t0 = time.time(); assert gt.process_frame(sensors=None) == (None, []); assert time.time() - t0 >= 0.4
-gt.start_camera(); assert gt.camera_running and gt.rs_t0 is None
+gt.start_camera(); assert gt.camera_running and gt.recording and gt.rs_t0 is None
 gt.shutdown(); gt.shutdown()
-print("4. start/stop camera, idempotent shutdown  OK")
+assert os.path.isfile(os.path.join(os.environ["VISION_OUTPUT_DIR"], "latest_drone1_survivors.csv"))
+print("4. start/stop camera, recording & model swap resolution, idempotent shutdown  OK")
 
 # ---------- 5. surveillance_loop end to end ----------
 import main_surveillance

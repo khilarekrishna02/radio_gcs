@@ -1,3 +1,5 @@
+import csv
+import os
 import threading
 import time
 import uuid
@@ -17,9 +19,10 @@ except ImportError:
 
 class RadioBridge:
     """Owns the laptop ground-radio serial port. Do not open COM13 elsewhere."""
-    def __init__(self, port=RADIO_PORT, baud=RADIO_BAUD, exclude_ports_fn=None):
+    def __init__(self, port=RADIO_PORT, baud=RADIO_BAUD, exclude_ports_fn=None, targets_csv_path=None):
         self.port, self.baud = port, baud
         self.exclude_ports_fn = exclude_ports_fn
+        self.targets_csv_path = targets_csv_path
         self.serial = None
         self.requests = RequestManager()
         self.lock = threading.Lock()
@@ -39,6 +42,23 @@ class RadioBridge:
     def port_open(self):
         ser = self.serial
         return bool(ser and ser.is_open)
+
+    def sync_targets_csv(self):
+        """Write detected Drone 1 targets atomically to targets_csv_path for Drone 2."""
+        if not self.targets_csv_path or not self.detected_targets:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.targets_csv_path)), exist_ok=True)
+        tmp_path = f"{self.targets_csv_path}.tmp"
+        items = sorted(
+            self.detected_targets.items(),
+            key=lambda kv: (0, int(kv[0])) if str(kv[0]).isdigit() else (1, str(kv[0])),
+        )
+        with open(tmp_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["Person_ID", "Final_Lat", "Final_Lon"])
+            for pid, coords in items:
+                writer.writerow([pid, round(float(coords["lat"]), 7), round(float(coords["lon"]), 7)])
+        os.replace(tmp_path, self.targets_csv_path)
 
     def _log_event(self, message):
         self.events.append({"time": time.time(), "message": message})
@@ -134,9 +154,16 @@ class RadioBridge:
                         lat, lon = float(payload["lat"]), float(payload["lon"])
                     except (KeyError, TypeError, ValueError):
                         continue
-                    if pid not in self.detected_targets:
+                    prev = self.detected_targets.get(pid)
+                    changed = prev is None or prev["lat"] != lat or prev["lon"] != lon
+                    if prev is None:
                         self._log_event(f"New target {pid} at {lat:.6f}, {lon:.6f}")
                     self.detected_targets[pid] = {"lat": lat, "lon": lon, "time": self.last_rx}
+                    if changed:
+                        try:
+                            self.sync_targets_csv()
+                        except Exception as csv_exc:
+                            self._log_event(f"Failed syncing Drone 1 CSV: {csv_exc}")
             except serial.SerialException as exc:
                 if self.running:
                     self._log_event(f"Ground radio lost: {exc}")

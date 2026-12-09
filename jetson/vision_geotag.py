@@ -11,7 +11,7 @@ original script. What changed:
     Pixhawk as STATUSTEXT
 """
 
-import os, time, threading
+import os, time, threading, json, csv, shutil
 from datetime import datetime
 from math import cos, radians, degrees
 from collections import defaultdict
@@ -20,6 +20,7 @@ import cv2
 import pandas as pd
 import numpy as np
 from ultralytics import YOLO
+from annotate_video import annotate_session_video, open_video_writer
 
 # ================= USER CONFIG =================
 MODEL_PATH = r"bestest.pt"
@@ -132,13 +133,34 @@ def prune_buffer(buf, now):
 class Geotagger:
     """Owns the RealSense camera and the YOLO model. No Pixhawk connection of its own."""
 
-    def __init__(self, model_path=MODEL_PATH, conf_threshold=CONF_THRESHOLD):
+    def __init__(self, model_path=MODEL_PATH, conf_threshold=CONF_THRESHOLD, on_annotation_done=None):
         import pyrealsense2 as rs
         os.makedirs(OUTPUT_FOLDER, exist_ok=True)
         self.conf_threshold = conf_threshold
         self._cam_lock = threading.Lock()
         self._model_lock = threading.Lock()
+        self._rec_lock = threading.Lock()
         self._closed = False
+        self.on_annotation_done = on_annotation_done
+
+        # ----- recording / post-stop annotation state -----
+        self._rec_active = False
+        self._video_writer = None
+        self._rec_frame_idx = 0
+        self._session_id = None
+        self._session_dir = None
+        self._raw_video_path = None
+        self._detections_path = None
+        self._detections_file = None
+        self._session_csv_path = None
+        self._session_meta_path = None
+        self._session_start_ts = None
+        self._session_confirmed = {}
+        self.recording = False
+        self.annotating = False
+        self.last_annotated_video = None
+        self.last_confirmed_count = 0
+        self._annotation_thread = None
 
         # ----- time sync -----
         self.rs_t0 = None      # RealSense time (seconds)
@@ -146,8 +168,11 @@ class Geotagger:
 
         # ----- YOLO -----
         print("[INFO] Loading YOLO model...")
-        self.model = YOLO(model_path)
-        self.model_name = os.path.basename(str(model_path))
+        model_dir = os.path.dirname(str(model_path))
+        self.model_dir = os.path.abspath(model_dir) if model_dir else None
+        resolved_model = self._resolve_model_path(model_path)
+        self.model = YOLO(resolved_model)
+        self.model_name = os.path.basename(str(resolved_model))
         self._place_model()
 
         # ----- camera -----
@@ -172,7 +197,23 @@ class Geotagger:
         self.serial = 1
         self.frame = 0
 
+        self._start_recording_session()
+
     # ---------- model ----------
+    def _resolve_model_path(self, model_ref):
+        """Resolve a bare model filename against the configured models directory when present."""
+        model_str = str(model_ref)
+        if os.path.isabs(model_str) or os.path.dirname(model_str) or os.path.isfile(model_str):
+            return model_str
+        candidates = []
+        if getattr(self, "model_dir", None):
+            candidates.append(os.path.join(self.model_dir, model_str))
+        candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models", model_str)))
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return model_str
+
     def _place_model(self):
         self.use_half = torch.cuda.is_available()
         if torch.cuda.is_available():
@@ -184,28 +225,177 @@ class Geotagger:
         print(f"[INFO] YOLO model loaded successfully on {device}")
 
     def load_model(self, new_model):
-        print(f"[INFO] Swapping YOLO model to {new_model}...")
-        new = YOLO(new_model)
+        resolved = self._resolve_model_path(new_model)
+        print(f"[INFO] Swapping YOLO model to {resolved}...")
+        new = YOLO(resolved)
         with self._model_lock:
             self.model = new
-            self.model_name = os.path.basename(str(new_model))
+            self.model_name = os.path.basename(str(resolved))
             self._place_model()
+
+    # ---------- recording & post-stop annotation ----------
+    def _start_recording_session(self):
+        """Start a fresh raw RealSense recording session and detection log."""
+        with self._rec_lock:
+            if self._rec_active:
+                return
+            session_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:22]
+            session_dir = os.path.join(OUTPUT_FOLDER, "recordings", session_id)
+            os.makedirs(session_dir, exist_ok=True)
+
+            writer, raw_path = open_video_writer(
+                os.path.join(session_dir, "raw_video"),
+                RS_COLOR_W,
+                RS_COLOR_H,
+                RS_FPS,
+            )
+            if writer is None:
+                raw_path = os.path.join(session_dir, "raw_video.mp4")
+                print("[WARN] OpenCV VideoWriter unavailable; detections will still be logged.")
+
+            det_path = os.path.join(session_dir, "detections.jsonl")
+            self._detections_file = open(det_path, "w", encoding="utf-8")
+            self._video_writer = writer
+            self._session_id = session_id
+            self._session_dir = session_dir
+            self._raw_video_path = raw_path
+            self._detections_path = det_path
+            self._session_csv_path = os.path.join(session_dir, "confirmed_survivors.csv")
+            self._session_meta_path = os.path.join(session_dir, "session_meta.json")
+            self._rec_frame_idx = 0
+            self._session_start_ts = time.time()
+            self._session_confirmed = {}
+            self._rec_active = True
+            self.recording = True
+            print(f"[INFO] Recording session started: {session_dir}")
+
+    def _record_frame(self, img, frame_dets, ts):
+        with self._rec_lock:
+            if not self._rec_active:
+                return
+            rec_idx = self._rec_frame_idx
+            if self._video_writer is not None:
+                self._video_writer.write(img)
+            if self._detections_file is not None:
+                for det in frame_dets:
+                    rec = {"video_frame": rec_idx, "ts": round(ts, 4), **det}
+                    self._detections_file.write(json.dumps(rec) + "\n")
+                if frame_dets:
+                    self._detections_file.flush()
+            for det in frame_dets:
+                if det.get("n", 0) >= MIN_POINTS_FILTER:
+                    self._session_confirmed[int(det["pid"])] = (det["filt_lat"], det["filt_lon"])
+            self._rec_frame_idx += 1
+
+    def _stop_recording_and_annotate(self, async_annotate=True):
+        """Close the active recording session, write synced CSV, and run video annotation."""
+        with self._rec_lock:
+            if not self._rec_active:
+                return None
+            self._rec_active = False
+            self.recording = False
+            if self._video_writer is not None:
+                try:
+                    self._video_writer.release()
+                except Exception as exc:
+                    print(f"[WARN] VideoWriter release failed: {exc}")
+                self._video_writer = None
+            if self._detections_file is not None:
+                try:
+                    self._detections_file.flush()
+                    self._detections_file.close()
+                except Exception:
+                    pass
+                self._detections_file = None
+
+            end_ts = time.time()
+            frame_count = self._rec_frame_idx
+            duration_s = max(0.0, end_ts - (self._session_start_ts or end_ts))
+            meta = {
+                "session_id": self._session_id,
+                "start_ts": self._session_start_ts,
+                "end_ts": end_ts,
+                "duration_s": round(duration_s, 3),
+                "frame_count": frame_count,
+                "nominal_fps": RS_FPS,
+            }
+            with open(self._session_meta_path, "w", encoding="utf-8") as mf:
+                json.dump(meta, mf, indent=2)
+
+            confirmed_items = sorted(self._session_confirmed.items(), key=lambda item: item[0])
+            with open(self._session_csv_path, "w", newline="", encoding="utf-8") as cf:
+                writer = csv.writer(cf)
+                writer.writerow(["Person_ID", "Final_Lat", "Final_Lon"])
+                for pid, (lat, lon) in confirmed_items:
+                    writer.writerow([pid, round(float(lat), 7), round(float(lon), 7)])
+            shutil.copy2(self._session_csv_path, os.path.join(OUTPUT_FOLDER, "latest_drone1_survivors.csv"))
+
+            raw_path = self._raw_video_path
+            det_path = self._detections_path
+            csv_path = self._session_csv_path
+            meta_path = self._session_meta_path
+            session_id = self._session_id
+            confirmed_count = len(confirmed_items)
+
+        def _run():
+            if not raw_path or not os.path.isfile(raw_path) or frame_count == 0:
+                self.last_confirmed_count = confirmed_count
+                return None
+            self.annotating = True
+            try:
+                res = annotate_session_video(
+                    raw_video_path=raw_path,
+                    detections_path=det_path,
+                    csv_path=csv_path,
+                    meta_path=meta_path,
+                )
+                out_path = res["output_path"]
+                _, ext = os.path.splitext(out_path)
+                shutil.copy2(out_path, os.path.join(OUTPUT_FOLDER, f"latest_annotated{ext}"))
+                self.last_annotated_video = os.path.basename(out_path)
+                self.last_confirmed_count = res["confirmed_count"]
+                print(
+                    f"[INFO] Annotated video saved: {out_path} "
+                    f"({res['frames']} frames, {res['confirmed_count']} CSV targets)"
+                )
+                if self.on_annotation_done:
+                    try:
+                        self.on_annotation_done(res, session_id)
+                    except Exception as cb_exc:
+                        print(f"[WARN] Annotation callback error: {cb_exc}")
+                return res
+            except Exception as exc:
+                print(f"[WARN] Post-stop video annotation failed: {exc}")
+                return None
+            finally:
+                self.annotating = False
+
+        if async_annotate:
+            t = threading.Thread(target=_run, daemon=True, name=f"annotate-{session_id}")
+            self._annotation_thread = t
+            t.start()
+            return None
+        return _run()
 
     # ---------- camera control (called from the radio thread) ----------
     def stop_camera(self):
         with self._cam_lock:
-            if self.camera_running:
-                print("[INFO] Pausing RealSense pipeline...")
-                self.pipe.stop()
-                self.camera_running = False
+            if not self.camera_running:
+                return
+            print("[INFO] Pausing RealSense pipeline...")
+            self.pipe.stop()
+            self.camera_running = False
+        self._stop_recording_and_annotate(async_annotate=True)
 
     def start_camera(self):
         with self._cam_lock:
-            if not self.camera_running:
-                print("[INFO] Resuming RealSense pipeline...")
-                self.pipe.start(self.cfg)
-                self.camera_running = True
-                self.rs_t0 = None   # re-sync RealSense -> system time after a restart
+            if self.camera_running:
+                return
+            print("[INFO] Resuming RealSense pipeline...")
+            self.pipe.start(self.cfg)
+            self.camera_running = True
+            self.rs_t0 = None   # re-sync RealSense -> system time after a restart
+        self._start_recording_session()
 
     # ---------- person IDs (logic unchanged) ----------
     def assign_person(self, track_id, lat, lon):
@@ -293,12 +483,14 @@ class Geotagger:
                 yolo_time = end_infer - start_infer
 
         if not res.boxes:
+            self._record_frame(img, [], ts)
             self.frame += 1
             return vis, []
 
         gps, att, l = self._sensor_snapshot(ts, gps_data, att_data, lidar_data, sensors)
 
         targets = []
+        frame_dets = []
         detection_happened = False
 
         for box in res.boxes:
@@ -340,6 +532,16 @@ class Geotagger:
 
             targets.append({"pid": pid, "tid": tid, "lat": filt_lat, "lon": filt_lon,
                             "n": len(self.person_buffers[pid])})
+            frame_dets.append({
+                "pid": pid,
+                "tid": tid,
+                "bbox": [x1, y1, x2, y2],
+                "raw_lat": lat,
+                "raw_lon": lon,
+                "filt_lat": filt_lat,
+                "filt_lon": filt_lon,
+                "n": len(self.person_buffers[pid]),
+            })
 
             # ===== DRAW BOX & TEXT =====
             cv2.rectangle(vis,(x1,y1),(x2,y2),(0,255,0),2)
@@ -353,6 +555,8 @@ class Geotagger:
                 lat,lon,filt_lat,filt_lon
             ])
             self.serial+=1
+
+        self._record_frame(img, frame_dets, ts)
 
         if detection_happened and SAVE_DETECTION_FRAMES:
             fname = f"{OUTPUT_FOLDER}/frame_{self.frame:06d}_{int(ts*1000)}.jpg"
@@ -373,6 +577,10 @@ class Geotagger:
                     self.camera_running = False
         except Exception as exc:
             print(f"[WARN] Camera stop failed: {exc}")
+
+        self._stop_recording_and_annotate(async_annotate=False)
+        if self._annotation_thread is not None and self._annotation_thread.is_alive():
+            self._annotation_thread.join(timeout=30)
 
         df = pd.DataFrame(self.rows, columns=columns)
         csv_name = f"{CSV_OUT_BASE}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"

@@ -24,6 +24,14 @@ except ImportError:
     setup_radio_ports_interactive = None
 from mission_planner import parse_kml_polygon, generate_reference_serpentine
 from radio_bridge import RadioBridge, list_serial_ports
+from collect_video import (
+    annotate_session_video,
+    collect_from_jetson_scp,
+    list_output_videos,
+    load_confirmed_survivors,
+    save_annotated_output,
+    sync_drone1_csv_from_source,
+)
 from route_optimizer import (
     load_coords_from_csv,
     brute_force_tsp,
@@ -45,6 +53,7 @@ bridge = RadioBridge(
     r1_port,
     config.RADIO_BAUD,
     exclude_ports_fn=lambda: [drone2_bridge.port] if drone2_bridge.port else [],
+    targets_csv_path=config.DRONE1_CSV_PATH,
 )                                  # bridge for drone 1 (Scan)
 
 drone2_bridge = RadioBridge(
@@ -503,6 +512,115 @@ def set_model():
         return jsonify({"message": result.get("message", f"Model update acknowledged: {model_name}")})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
+
+
+@app.get("/api/vision/csv")
+def download_drone1_csv():
+    if not os.path.isfile(config.DRONE1_CSV_PATH):
+        return jsonify({"error": "No Drone 1 survivor CSV generated yet."}), 404
+    return send_file(
+        config.DRONE1_CSV_PATH,
+        as_attachment=True,
+        download_name="drone1_survivors.csv",
+        mimetype="text/csv",
+    )
+
+
+@app.get("/api/vision/outputs")
+def vision_outputs():
+    csv_exists = os.path.isfile(config.DRONE1_CSV_PATH)
+    csv_count = len(load_confirmed_survivors(config.DRONE1_CSV_PATH)) if csv_exists else 0
+    return jsonify({
+        "csv_exists": csv_exists,
+        "csv_count": csv_count,
+        "csv_url": "/api/vision/csv" if csv_exists else None,
+        "outputs": list_output_videos(config.VIDEO_OUTPUT_DIR),
+    })
+
+
+@app.get("/api/vision/outputs/<path:filename>")
+def download_vision_output(filename):
+    safe_name = os.path.basename(filename)
+    if safe_name != filename:
+        return jsonify({"error": "Invalid filename."}), 400
+    full_path = os.path.join(config.VIDEO_OUTPUT_DIR, safe_name)
+    if not os.path.isfile(full_path):
+        return jsonify({"error": "Annotated video not found."}), 404
+    return send_file(full_path, as_attachment=False, download_name=safe_name)
+
+
+@app.post("/api/vision/save-output")
+def save_vision_output():
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        if data.get("mode") == "scp":
+            try:
+                res = collect_from_jetson_scp(
+                    host=data.get("host"),
+                    remote_dir=data.get("remote_dir") or "~/nidar_out",
+                    output_dir=config.VIDEO_OUTPUT_DIR,
+                    csv_dest=config.DRONE1_CSV_PATH,
+                )
+                return jsonify({
+                    "ok": True,
+                    "message": f"Collected {res['filename']} and synced {res['confirmed_count']} Drone 1 CSV targets.",
+                    "result": res,
+                })
+            except Exception as exc:
+                return jsonify({"error": str(exc)}), 400
+        return jsonify({"error": "Unsupported JSON mode."}), 400
+
+    mode = (request.form.get("mode") or "annotated").strip().lower()
+    video_file = request.files.get("video")
+    if not video_file or not video_file.filename:
+        return jsonify({"error": "Select a video file first."}), 400
+
+    os.makedirs(config.VIDEO_OUTPUT_DIR, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="vision_import_") as tmpdir:
+        safe_vname = os.path.basename(video_file.filename)
+        tmp_video = os.path.join(tmpdir, safe_vname)
+        video_file.save(tmp_video)
+
+        csv_file = request.files.get("csv")
+        csv_to_use = None
+        if csv_file and csv_file.filename:
+            tmp_csv = os.path.join(tmpdir, os.path.basename(csv_file.filename))
+            csv_file.save(tmp_csv)
+            sync_drone1_csv_from_source(tmp_csv, config.DRONE1_CSV_PATH)
+            csv_to_use = config.DRONE1_CSV_PATH
+        elif os.path.isfile(config.DRONE1_CSV_PATH):
+            csv_to_use = config.DRONE1_CSV_PATH
+
+        if mode == "annotate":
+            det_file = request.files.get("detections")
+            if not det_file or not det_file.filename:
+                return jsonify({"error": "detections.jsonl is required when annotating raw video."}), 400
+            tmp_det = os.path.join(tmpdir, "detections.jsonl")
+            det_file.save(tmp_det)
+            stem, ext = os.path.splitext(safe_vname)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_path = os.path.join(config.VIDEO_OUTPUT_DIR, f"annotated_{stem}_{stamp}{ext or '.mp4'}")
+            res = annotate_session_video(
+                raw_video_path=tmp_video,
+                detections_path=tmp_det,
+                csv_path=csv_to_use,
+                output_path=out_path,
+            )
+            return jsonify({
+                "ok": True,
+                "message": f"Annotated video saved as {os.path.basename(res['output_path'])} ({res['confirmed_count']} CSV targets).",
+                "result": {**res, "filename": os.path.basename(res["output_path"])},
+            })
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stem, ext = os.path.splitext(safe_vname)
+        out_name = safe_vname if safe_vname.startswith("annotated_") else f"annotated_{stem}_{stamp}{ext or '.mp4'}"
+        saved = save_annotated_output(tmp_video, config.VIDEO_OUTPUT_DIR, out_name)
+        return jsonify({
+            "ok": True,
+            "message": f"Saved annotated video {os.path.basename(saved)} to laptop outputs.",
+            "result": {"filename": os.path.basename(saved), "output_path": saved},
+        })
 
 @app.post("/api/upload-survivor-csv")
 def upload_survivor_csv():

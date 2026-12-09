@@ -22,7 +22,18 @@ def surveillance_loop(pixhawk_controller, running_event, radio_link):
     vision = None
     try:
         print("[INFO] Initializing Vision Pipeline (CUDA/RealSense)...")
-        vision = Geotagger(model_path="/home/jetson-arsc/radio_gcs/models/bestest.pt", conf_threshold=0.50)
+        def _on_annotated(res, session_id):
+            if hasattr(radio_link, "_event"):
+                out_name = os.path.basename(res["output_path"])
+                radio_link._event(
+                    f"Annotated video ready on Jetson: {out_name} ({res['confirmed_count']} CSV targets)"
+                )
+
+        vision = Geotagger(
+            model_path="/home/jetson-arsc/radio_gcs/models/bestest.pt",
+            conf_threshold=0.50,
+            on_annotation_done=_on_annotated,
+        )
 
         # Lets the radio bridge reach start/stop camera and model-swap commands.
         radio_link.vision_thread = vision

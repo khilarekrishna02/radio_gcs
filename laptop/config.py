@@ -22,6 +22,7 @@ CHUNK_BYTES = int(os.getenv("GCS_CHUNK_BYTES", "360"))
 # Directories
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
+VIDEO_OUTPUT_DIR = os.path.join(DATA_DIR, "outputs")
 
 # Survivor CSV files
 MANUAL_CSV_PATH = os.path.join(
@@ -39,6 +40,7 @@ DRONE2_MISSION_PATH = os.path.join(
 
 # Create the directories automatically when the backend starts
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(VIDEO_OUTPUT_DIR, exist_ok=True)
 os.makedirs(MISSION_DIR, exist_ok=True)
 
 PIXHAWK_PORT = os.getenv("PIXHAWK_PORT", "/dev/ttyACM0")

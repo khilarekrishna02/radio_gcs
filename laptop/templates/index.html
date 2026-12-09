@@ -840,12 +840,67 @@
                                         <option value="yolov8n.pt">YOLOv8 Nano (Fastest)</option>
                                         <option value="yolov8s.pt">YOLOv8 Small (Balanced)</option>
                                         <option value="bestest.pt">Our Trained Model (Custom)</option>
+                                        <option value="aman_realsense_26m-no-p2.pt">aman_realsense_26m-no-p2.pt</option>
+                                        <option value="bestest_realsense_finetune.pt">bestest_realsense_finetune.pt</option>
                                     </select>
                                 </div>
                             </div>
                             <div class="actions">
                                 <button class="btn primary" id="cam-toggle-btn">Start Camera</button>
                                 <button class="btn" id="model-update-btn">Set Model</button>
+                                <a class="btn" id="d1-csv-download-btn" href="/api/vision/csv" style="display:none;text-decoration:none;">Download Drone 1 CSV</a>
+                            </div>
+
+                            <div class="statusline" style="margin-top: 14px;">
+                                <span id="vision-csv-status">Drone 1 CSV (for Drone 2): waiting for confirmed targets…</span>
+                            </div>
+
+                            <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line);">
+                                <div class="section-head" style="margin-bottom: 10px;">
+                                    <div>
+                                        <h3 style="margin:0; font-size: 14px;">Annotated Video Output (Laptop)</h3>
+                                        <div class="muted">RealSense records while active and annotates on stop synced to the Drone 2 CSV. Pull from Jetson via SCP or annotate/save a copied session onto this laptop.</div>
+                                    </div>
+                                </div>
+                                <div class="fields" style="margin-bottom: 12px;">
+                                    <div class="field">
+                                        <label for="jetson-scp-host">Jetson SSH Target (SCP Pull)</label>
+                                        <input type="text" id="jetson-scp-host" placeholder="e.g. jetson-arsc@192.168.1.50">
+                                    </div>
+                                    <div class="field">
+                                        <label for="jetson-scp-dir">Jetson Output Folder</label>
+                                        <input type="text" id="jetson-scp-dir" value="~/nidar_out">
+                                    </div>
+                                </div>
+                                <div class="actions" style="margin-bottom: 14px;">
+                                    <button class="btn" id="vision-scp-btn" type="button">Pull Latest from Jetson (SCP)</button>
+                                </div>
+                                <div class="fields" style="margin-bottom: 12px;">
+                                    <div class="field">
+                                        <label for="local-video-mode">Local Import Mode</label>
+                                        <select id="local-video-mode">
+                                            <option value="annotate">Annotate Raw Video + detections.jsonl</option>
+                                            <option value="annotated">Save Already-Annotated Video</option>
+                                        </select>
+                                    </div>
+                                    <div class="field">
+                                        <label for="local-video-file">Video File (.mp4 / .avi)</label>
+                                        <input type="file" id="local-video-file" accept=".mp4,.avi,.mov,.mkv">
+                                    </div>
+                                    <div class="field" id="local-det-wrap">
+                                        <label for="local-det-file">Detections Log (detections.jsonl)</label>
+                                        <input type="file" id="local-det-file" accept=".jsonl,.json">
+                                    </div>
+                                    <div class="field">
+                                        <label for="local-csv-file">Confirmed CSV (optional; defaults to synced Drone 1 CSV)</label>
+                                        <input type="file" id="local-csv-file" accept=".csv">
+                                    </div>
+                                </div>
+                                <div class="actions">
+                                    <button class="btn primary" id="vision-local-save-btn" type="button">Save Output to Laptop</button>
+                                    <button class="btn" id="vision-refresh-outputs-btn" type="button">Refresh Outputs</button>
+                                </div>
+                                <div id="vision-outputs-list" style="margin-top: 12px;"></div>
                             </div>
                         </section>
 
@@ -1630,7 +1685,14 @@
 
         // Called from poll() with the drone's real camera/model state (sent in TELEMETRY).
         window.syncVisionUi = function (v) {
-            $('vision-state').textContent = `Active model on drone: ${v.model || 'unknown'} · camera ${v.camera_running ? 'RUNNING' : 'STOPPED'}`;
+            const parts = [
+                `Active model on drone: ${v.model || 'unknown'}`,
+                `camera ${v.camera_running ? 'RUNNING' : 'STOPPED'}`,
+            ];
+            if (v.recording) parts.push('REC');
+            if (v.annotating) parts.push('annotating…');
+            if (v.last_video) parts.push(`last: ${v.last_video} (${v.confirmed_count || 0} CSV targets)`);
+            $('vision-state').textContent = parts.join(' · ');
             if (Date.now() - lastCamToggle > 4000) {
                 isCameraRunning = !!v.camera_running;
                 camToggleBtn.textContent = isCameraRunning ? 'Stop Camera' : 'Start Camera';
@@ -1641,6 +1703,123 @@
                 modelSelect.value = v.model;
             }
         };
+
+        async function refreshVisionOutputs() {
+            try {
+                const d = await api('/api/vision/outputs');
+                const csvBtn = $('d1-csv-download-btn');
+                if (d.csv_exists) {
+                    $('vision-csv-status').textContent = `Drone 1 CSV synced for Drone 2: ${d.csv_count} confirmed survivor(s) in drone1_survivors.csv`;
+                    csvBtn.style.display = 'inline-flex';
+                } else {
+                    $('vision-csv-status').textContent = 'Drone 1 CSV (for Drone 2): waiting for confirmed targets…';
+                    csvBtn.style.display = 'none';
+                }
+                const listEl = $('vision-outputs-list');
+                listEl.innerHTML = '';
+                if (!d.outputs || !d.outputs.length) {
+                    const notice = document.createElement('div');
+                    notice.className = 'notice';
+                    notice.textContent = 'No annotated videos saved on laptop yet (laptop/data/outputs).';
+                    listEl.appendChild(notice);
+                    return;
+                }
+                for (const item of d.outputs) {
+                    const mb = (item.size_bytes / (1024 * 1024)).toFixed(2);
+                    const row = document.createElement('div');
+                    row.className = 'statusline';
+                    row.style.marginBottom = '8px';
+
+                    const span = document.createElement('span');
+                    const strong = document.createElement('strong');
+                    strong.textContent = item.filename;
+                    span.appendChild(strong);
+                    span.appendChild(document.createTextNode(` (${mb} MB)`));
+
+                    const link = document.createElement('a');
+                    link.className = 'btn';
+                    link.href = item.url;
+                    link.setAttribute('download', item.filename);
+                    link.style.marginLeft = 'auto';
+                    link.style.textDecoration = 'none';
+                    link.style.padding = '6px 10px';
+                    link.textContent = 'Download';
+
+                    row.appendChild(span);
+                    row.appendChild(link);
+                    listEl.appendChild(row);
+                }
+            } catch (e) {}
+        }
+
+        const localVideoMode = $('local-video-mode');
+        localVideoMode.addEventListener('change', () => {
+            $('local-det-wrap').style.display = localVideoMode.value === 'annotate' ? '' : 'none';
+        });
+
+        $('vision-refresh-outputs-btn').addEventListener('click', refreshVisionOutputs);
+
+        $('vision-scp-btn').addEventListener('click', async () => {
+            const host = $('jetson-scp-host').value.trim();
+            const remoteDir = $('jetson-scp-dir').value.trim() || '~/nidar_out';
+            if (!host) {
+                toast('Enter the Jetson SSH target first (e.g. jetson-arsc@192.168.1.50).', 'error');
+                return;
+            }
+            const btn = $('vision-scp-btn');
+            btn.disabled = true;
+            try {
+                const d = await api('/api/vision/save-output', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({mode: 'scp', host, remote_dir: remoteDir}),
+                });
+                toast(d.message || 'Annotated video collected from Jetson.');
+                await refreshVisionOutputs();
+            } catch (err) {
+                toast(err.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        $('vision-local-save-btn').addEventListener('click', async () => {
+            const videoInput = $('local-video-file');
+            if (!videoInput.files.length) {
+                toast('Choose a video file first.', 'error');
+                return;
+            }
+            const mode = localVideoMode.value;
+            const detInput = $('local-det-file');
+            if (mode === 'annotate' && !detInput.files.length) {
+                toast('Choose detections.jsonl when annotating a raw video.', 'error');
+                return;
+            }
+            const btn = $('vision-local-save-btn');
+            btn.disabled = true;
+            try {
+                const fd = new FormData();
+                fd.append('mode', mode);
+                fd.append('video', videoInput.files[0]);
+                if (mode === 'annotate' && detInput.files.length) {
+                    fd.append('detections', detInput.files[0]);
+                }
+                const csvInput = $('local-csv-file');
+                if (csvInput.files.length) {
+                    fd.append('csv', csvInput.files[0]);
+                }
+                const d = await api('/api/vision/save-output', { method: 'POST', body: fd });
+                toast(d.message || 'Annotated video saved to laptop.');
+                await refreshVisionOutputs();
+            } catch (err) {
+                toast(err.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        refreshVisionOutputs();
+        setInterval(refreshVisionOutputs, 5000);
 
         camToggleBtn.addEventListener('click', async () => {
             camToggleBtn.disabled = true;
