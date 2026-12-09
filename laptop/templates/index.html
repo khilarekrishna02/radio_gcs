@@ -371,7 +371,7 @@
         .field.full { grid-column: 1 / -1; }
         
         label { font-size: 12px; color: var(--label-color); font-weight: 650; }
-        input[type=file], input[type=number], select {
+        input[type=file], input[type=number], input[type=text], select {
             width: 100%;
             border: 1px solid var(--surface-border);
             border-radius: 10px;
@@ -498,6 +498,79 @@
         }
 
         /* =========================================================
+           CONNECT RADIOS MODAL
+           ========================================================= */
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 10, 6, 0.55);
+            backdrop-filter: blur(3px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+            z-index: 9999;
+        }
+        .modal-backdrop.open {
+            display: flex;
+        }
+        .modal {
+            width: 100%;
+            max-width: 560px;
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            box-shadow: var(--shadow);
+            padding: 20px;
+            max-height: 90vh;
+            overflow-y: auto;
+        }
+        .modal-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+        .modal-body {
+            display: grid;
+            gap: 12px;
+        }
+        .modal-foot {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 16px;
+        }
+        .connect-card {
+            border: 1px solid var(--surface-border);
+            background: var(--surface);
+            border-radius: 12px;
+            padding: 13px;
+            display: grid;
+            gap: 8px;
+        }
+        .connect-card-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+        .connect-connected-badge {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 12px;
+            border: 1px solid var(--toast-ok-border);
+            border-radius: 11px;
+            background: var(--surface);
+            color: var(--toast-ok-text);
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        /* =========================================================
            RESPONSIVE LAYOUT
            ========================================================= */
         @media (max-width: 1120px) {
@@ -543,6 +616,9 @@
                 </div>
             </div>
             <div class="top-controls">
+                <button type="button" class="btn primary" id="open-connect-btn" title="Connect Drone Radios">
+                    🔌 Connect Drones
+                </button>
                 <button type="button" class="theme-toggle" id="theme-toggle-btn" title="Switch Light / Dark theme">
                     🌙 Dark Mode
                 </button>
@@ -825,6 +901,7 @@
                             <div class="statusline">
                                 <span class="dot" id="radio-dot"></span>
                                 <span id="radio-status">Connecting to ground radio…</span>
+                                <button type="button" class="btn primary" id="d1-connect-inline-btn" style="margin-left:auto;padding:5px 10px;font-size:12px;display:none;">Connect</button>
                             </div>
                             <div class="log" id="event-log">System events will appear here.</div>
                         </section>
@@ -926,6 +1003,10 @@
                                     <div style="margin-left:auto;"><button class="btn green" id="d2-start-btn" disabled>Start Mission</button></div>
                                 </div>
                             </div>
+                            <div class="actions" style="margin-top:12px;">
+                                <button class="btn green" id="d2-arm-btn" disabled>ARM</button>
+                                <button class="btn warn" id="d2-disarm-btn" disabled>DISARM</button>
+                            </div>
                         </section>
                     </div>
 
@@ -950,6 +1031,7 @@
                             <div class="statusline">
                                 <span class="dot" id="d2-radio-dot"></span>
                                 <span id="d2-radio-status">Waiting for Drone 2 radio…</span>
+                                <button type="button" class="btn primary" id="d2-connect-inline-btn" style="margin-left:auto;padding:5px 10px;font-size:12px;display:none;">Connect</button>
                             </div>
                         </section>
                     </aside>
@@ -959,6 +1041,32 @@
         
         <div class="footer">Radio protocol v1 · One serial-port owner per device · Telemetry may pause briefly during mission upload.</div>
     </main>
+
+    <!-- CONNECT DRONES MODAL -->
+    <div id="connect-modal-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
+        <div class="modal">
+            <div class="modal-head">
+                <div>
+                    <h2 id="connect-modal-title" style="margin:0;font-size:18px;">Connect Drone Radios</h2>
+                    <div class="muted" id="connect-modal-subtitle">Select radio ports or wait for USB plug-in.</div>
+                </div>
+                <button type="button" class="btn" id="close-connect-btn" aria-label="Close" style="padding:6px 10px;">✕</button>
+            </div>
+            <div class="modal-body" id="connect-modal-body"></div>
+            <div class="statusline" id="connect-wait-status" style="display:none;margin-top:12px;">
+                <span class="dot"></span>
+                <span id="connect-wait-text">Watching for newly plugged-in radio…</span>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn" id="refresh-ports-btn">🔄 Refresh Ports</button>
+                <button type="button" class="btn warn" id="wait-usb-btn">⏳ Wait for USB Plug-in</button>
+                <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn" id="cancel-connect-btn">Later</button>
+                    <button type="button" class="btn green" id="submit-connect-btn">Connect</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- =========================================================
          UI LAYOUT & THEME SWITCHING (PURE FRONTEND, NO API CHANGES)
@@ -1047,8 +1155,10 @@
         let d2ControlBusy = false, d2ControlFresh = false, d2ArmState = 'UNKNOWN';
 
         function updateDrone2FlightButtons() {
-            $('d2-arm-btn').disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'DISARMED';
-            $('d2-disarm-btn').disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'ARMED';
+            const armBtn = $('d2-arm-btn');
+            const disarmBtn = $('d2-disarm-btn');
+            if (armBtn) armBtn.disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'DISARMED';
+            if (disarmBtn) disarmBtn.disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'ARMED';
         }
         // distance-tool state (declared here because poll() starts before the map code runs)
         let lastTel = {}, lastTargets = {}, gcsCoords = null, gcsMode = 'browser', clickMode = 'point', selectedPoint = null;
@@ -1254,10 +1364,13 @@
                 $('status').textContent = t.status || 'Waiting…';
                 $('telemetry-age').textContent = age === null ? 'NO DATA' : age + 's AGO';
                 
+                const d1Configured = d.radio_configured ?? !!d.radio_port;
                 const portOpen = d.port_open ?? d.radio_running;
                 const droneAlive = d.link_age !== null && d.link_age !== undefined && d.link_age < 6;
                 linkAlive = !!(portOpen && droneAlive);
-                const rMsg = !portOpen
+                const rMsg = (!d1Configured && !portOpen)
+                    ? 'Waiting to connect (not assigned yet)'
+                    : !portOpen
                     ? (d.radio_error || 'Ground radio not connected — retrying…')
                     : (droneAlive ? `Ground radio open · ${d.radio_port} · drone link alive`
                                   : `Ground radio open · ${d.radio_port} · waiting for drone…`);
@@ -1265,7 +1378,10 @@
                 const d1DotClass = 'dot ' + (linkAlive ? 'ok' : 'bad');
                 $('radio-dot').className = d1DotClass;
                 if ($('radio-dot-sub')) $('radio-dot-sub').className = d1DotClass;
-                $('link-pill').textContent = linkAlive ? 'DRONE LINK · ALIVE' : (portOpen ? 'RADIO OPEN · NO DRONE' : 'RADIO LINK · OFFLINE');
+                $('link-pill').textContent = linkAlive
+                    ? 'DRONE LINK · ALIVE'
+                    : (portOpen ? 'RADIO OPEN · NO DRONE' : (d1Configured ? 'RADIO LINK · OFFLINE' : 'WAITING · CONNECT'));
+                $('d1-connect-inline-btn').style.display = portOpen ? 'none' : 'inline-block';
                 updateButtons();
                 
                 $('event-log').textContent = (d.events || []).slice(-8).map(e => new Date(e.time * 1000).toLocaleTimeString() + '  ' + (e.message || 'event')).join('\n') || 'No events yet.';
@@ -1284,13 +1400,35 @@
                     t2.last_update && d2TelemetryAge < 6);
                 updateDrone2FlightButtons();
                 $('d2-status').textContent = t2.status || (t2.connected ? 'Connected' : 'Waiting…');
-                $('d2-radio-status').textContent = d2.radio_running
+                const d2Configured = d2.radio_configured ?? !!d2.radio_port;
+                const d2Open = !!(d2.radio_running && (d2.port_open ?? true));
+                $('d2-radio-status').textContent = d2Open
                     ? `Ground radio open · ${d2.radio_port}`
-                    : (d2.radio_error || 'Radio disconnected');
-                const d2DotClass = 'dot ' + (d2.radio_running ? 'ok' : 'bad');
+                    : (!d2Configured ? 'Waiting to connect (not assigned yet)' : (d2.radio_error || 'Radio disconnected'));
+                const d2DotClass = 'dot ' + (d2Open ? 'ok' : 'bad');
                 $('d2-radio-dot').className = d2DotClass;
                 if ($('d2-radio-dot-sub')) $('d2-radio-dot-sub').className = d2DotClass;
-                $('drone2-link-pill').textContent = d2.radio_running ? 'RADIO LINK · OPEN' : 'RADIO LINK · OFFLINE';
+                $('drone2-link-pill').textContent = d2Open
+                    ? 'RADIO LINK · OPEN'
+                    : (d2Configured ? 'RADIO LINK · OFFLINE' : 'WAITING · CONNECT');
+                $('d2-connect-inline-btn').style.display = d2Open ? 'none' : 'inline-block';
+
+                const topConnectBtn = $('open-connect-btn');
+                if (topConnectBtn) {
+                    if (!portOpen && !d2Open) {
+                        topConnectBtn.textContent = '🔌 Connect Drones';
+                        topConnectBtn.className = 'btn primary';
+                    } else if (portOpen && !d2Open) {
+                        topConnectBtn.textContent = '🔌 Connect Drone 2';
+                        topConnectBtn.className = 'btn primary';
+                    } else if (!portOpen && d2Open) {
+                        topConnectBtn.textContent = '🔌 Connect Drone 1';
+                        topConnectBtn.className = 'btn primary';
+                    } else {
+                        topConnectBtn.textContent = '✓ Radios Connected';
+                        topConnectBtn.className = 'btn';
+                    }
+                }
 
                 if (typeof updateDistances === 'function') updateDistances();
             } catch (err) {
@@ -1697,11 +1835,235 @@ async function drone2ArmDisarm(action) {
     }
 }
 
-$('d2-arm-btn').addEventListener('click', () => drone2ArmDisarm('arm'));
-$('d2-disarm-btn').addEventListener('click', () => drone2ArmDisarm('disarm'));
+if ($('d2-arm-btn')) $('d2-arm-btn').addEventListener('click', () => drone2ArmDisarm('arm'));
+if ($('d2-disarm-btn')) $('d2-disarm-btn').addEventListener('click', () => drone2ArmDisarm('disarm'));
 updateDrone2FlightButtons();
 
 updateDrone2Buttons();
+
+// ================= CONNECT DRONES MODAL =================
+(function initConnectModal() {
+    const backdrop = $('connect-modal-backdrop');
+    const bodyEl = $('connect-modal-body');
+    const subtitleEl = $('connect-modal-subtitle');
+    const waitBox = $('connect-wait-status');
+    const waitText = $('connect-wait-text');
+    const submitBtn = $('submit-connect-btn');
+    const waitBtn = $('wait-usb-btn');
+    const refreshBtn = $('refresh-ports-btn');
+
+    let waitTimer = null;
+    let baselinePorts = new Set();
+    let currentTargets = [];
+
+    function stopUsbWait() {
+        if (waitTimer) {
+            clearInterval(waitTimer);
+            waitTimer = null;
+        }
+        waitBox.style.display = 'none';
+        waitBtn.textContent = '⏳ Wait for USB Plug-in';
+    }
+
+    function closeModal() {
+        stopUsbWait();
+        backdrop.classList.remove('open');
+    }
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
+    function buildDroneCard(role, label, ports, allowSkip, preferredPort) {
+        const available = ports.filter(p => !p.in_use_by || p.in_use_by === role);
+        let opts = '';
+        if (allowSkip) {
+            opts += '<option value="">— Connect later (skip) —</option>';
+        }
+        opts += '<option value="auto">Auto-detect radio port</option>';
+        for (const p of available) {
+            const desc = p.description ? ` — ${escapeHtml(p.description)}` : '';
+            const sel = preferredPort && p.device === preferredPort ? ' selected' : '';
+            opts += `<option value="${escapeHtml(p.device)}"${sel}>${escapeHtml(p.device)}${desc}</option>`;
+        }
+        opts += '<option value="__custom__">Enter custom port…</option>';
+
+        return `
+            <div class="connect-card" data-connect-role="${role}">
+                <div class="connect-card-head">
+                    <strong>${label}</strong>
+                    <span class="pill">${role === 'drone1' ? 'SCAN DRONE' : 'DELIVERY DRONE'}</span>
+                </div>
+                <select id="connect-select-${role}">${opts}</select>
+                <input type="text" id="connect-custom-${role}" placeholder="e.g. /dev/ttyUSB0, COM5, or socket://127.0.0.1:9001" style="display:none;">
+            </div>
+        `;
+    }
+
+    async function renderModal(preferredMap = {}) {
+        const [st, portList] = await Promise.all([api('/api/status'), api('/api/ports')]);
+        const d1 = st.drone1 || st;
+        const d2 = st.drone2 || {};
+        const d1Conn = !!(d1.radio_running && (d1.port_open ?? true));
+        const d2Conn = !!(d2.radio_running && (d2.port_open ?? true));
+
+        let html = '';
+        currentTargets = [];
+
+        if (d1Conn) {
+            html += `<div class="connect-connected-badge">✓ Drone 1 (Scan) is already connected on <code>${escapeHtml(d1.radio_port)}</code></div>`;
+        }
+        if (d2Conn) {
+            html += `<div class="connect-connected-badge">✓ Drone 2 (Delivery) is already connected on <code>${escapeHtml(d2.radio_port)}</code></div>`;
+        }
+
+        const missingBoth = !d1Conn && !d2Conn;
+        if (!d1Conn) {
+            currentTargets.push('drone1');
+            html += buildDroneCard('drone1', 'Drone 1 (Scan)', portList, missingBoth, preferredMap.drone1);
+        }
+        if (!d2Conn) {
+            currentTargets.push('drone2');
+            html += buildDroneCard('drone2', 'Drone 2 (Delivery)', portList, missingBoth, preferredMap.drone2);
+        }
+
+        if (currentTargets.length === 0) {
+            subtitleEl.textContent = 'Both drones are currently connected.';
+            submitBtn.style.display = 'none';
+            waitBtn.style.display = 'none';
+            $('cancel-connect-btn').textContent = 'Close';
+        } else if (currentTargets.length === 1) {
+            const other = currentTargets[0] === 'drone2' ? 'Drone 2 (Delivery)' : 'Drone 1 (Scan)';
+            const connected = currentTargets[0] === 'drone2' ? 'Drone 1' : 'Drone 2';
+            subtitleEl.textContent = `${connected} is already connected. Connect ${other} below.`;
+            submitBtn.style.display = 'inline-block';
+            waitBtn.style.display = 'inline-block';
+            $('cancel-connect-btn').textContent = 'Later';
+        } else {
+            subtitleEl.textContent = 'Connect one or both drones below (or skip one for later).';
+            submitBtn.style.display = 'inline-block';
+            waitBtn.style.display = 'inline-block';
+            $('cancel-connect-btn').textContent = 'Later';
+        }
+
+        bodyEl.innerHTML = html;
+
+        for (const role of currentTargets) {
+            const sel = $(`connect-select-${role}`);
+            const custom = $(`connect-custom-${role}`);
+            sel.addEventListener('change', () => {
+                custom.style.display = sel.value === '__custom__' ? 'block' : 'none';
+            });
+        }
+        return portList;
+    }
+
+    async function openConnectModal() {
+        stopUsbWait();
+        backdrop.classList.add('open');
+        bodyEl.innerHTML = '<div class="muted">Checking connected radios and available ports…</div>';
+        try {
+            await renderModal();
+        } catch (err) {
+            bodyEl.innerHTML = `<div class="notice">${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    $('open-connect-btn').addEventListener('click', openConnectModal);
+    $('d1-connect-inline-btn').addEventListener('click', openConnectModal);
+    $('d2-connect-inline-btn').addEventListener('click', openConnectModal);
+    $('close-connect-btn').addEventListener('click', closeModal);
+    $('cancel-connect-btn').addEventListener('click', closeModal);
+    backdrop.addEventListener('click', e => {
+        if (e.target === backdrop) closeModal();
+    });
+
+    refreshBtn.addEventListener('click', async () => {
+        try {
+            await renderModal();
+            toast('Port list refreshed.');
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    });
+
+    waitBtn.addEventListener('click', async () => {
+        if (waitTimer) {
+            stopUsbWait();
+            return;
+        }
+        try {
+            const existing = await api('/api/ports');
+            baselinePorts = new Set(existing.map(p => p.device));
+            waitBox.style.display = 'flex';
+            waitText.textContent = 'Plug in a USB telemetry radio now… waiting for new port.';
+            waitBtn.textContent = 'Stop Waiting';
+
+            waitTimer = setInterval(async () => {
+                try {
+                    const latest = await api('/api/ports');
+                    const newlyPlugged = latest.find(p => !baselinePorts.has(p.device) && !p.in_use_by);
+                    if (newlyPlugged) {
+                        stopUsbWait();
+                        const targetRole = currentTargets[0];
+                        const preferred = targetRole ? { [targetRole]: newlyPlugged.device } : {};
+                        await renderModal(preferred);
+                        toast(`Detected new radio port: ${newlyPlugged.device}`);
+                    }
+                } catch {}
+            }, 1000);
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    });
+
+    submitBtn.addEventListener('click', async () => {
+        const payload = {};
+        for (const role of currentTargets) {
+            const sel = $(`connect-select-${role}`);
+            if (!sel) continue;
+            let val = sel.value;
+            if (val === '__custom__') {
+                val = ($(`connect-custom-${role}`).value || '').trim();
+                if (!val) {
+                    toast(`Enter a port path for ${role === 'drone1' ? 'Drone 1' : 'Drone 2'}.`, 'error');
+                    return;
+                }
+            }
+            if (val) payload[role] = { port: val };
+        }
+        if (Object.keys(payload).length === 0) {
+            toast('Select at least one drone port to connect, or click Later.', 'error');
+            return;
+        }
+        if (
+            payload.drone1 && payload.drone2 &&
+            payload.drone1.port !== 'auto' && payload.drone2.port !== 'auto' &&
+            payload.drone1.port === payload.drone2.port
+        ) {
+            toast('Drone 1 and Drone 2 cannot use the same port.', 'error');
+            return;
+        }
+
+        submitBtn.disabled = true;
+        try {
+            const res = await api('/api/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            toast(res.message || 'Connected.');
+            closeModal();
+            poll();
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+})();
 </script>
 </body>
 </html>

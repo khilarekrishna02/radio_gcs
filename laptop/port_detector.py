@@ -19,20 +19,26 @@ RADIO_IDENTIFIERS = [
 
 
 def list_candidate_ports():
-    """Lists available ports excluding dummy system ttyS*."""
+    """Lists available ports excluding dummy system ttyS*, deduplicated by real device path."""
     ports = []
+    seen_real = set()
+
+    def _add(path):
+        if not path:
+            return
+        real = os.path.realpath(path)
+        if real not in seen_real:
+            seen_real.add(real)
+            ports.append(path)
 
     # Priority 1: Persistent by-id
-    for path in glob.glob("/dev/serial/by-id/*"):
-        if path not in ports:
-            ports.append(path)
+    for path in sorted(glob.glob("/dev/serial/by-id/*")):
+        _add(path)
 
     # Priority 2: USB / ACM serial nodes
     for pattern in ("/dev/ttyUSB*", "/dev/ttyACM*"):
         for path in sorted(glob.glob(pattern)):
-            real_path = os.path.realpath(path)
-            if real_path not in ports:
-                ports.append(real_path)
+            _add(os.path.realpath(path))
 
     # Priority 3: pyserial comports
     try:
@@ -40,8 +46,7 @@ def list_candidate_ports():
             # Skip empty linux ttyS dummy ports
             if p.device.startswith("/dev/ttyS") and (not p.hwid or p.hwid == "n/a"):
                 continue
-            if p.device and p.device not in ports:
-                ports.append(p.device)
+            _add(p.device)
     except Exception:
         pass
 
@@ -91,6 +96,14 @@ def detect_radio_port(exclude_ports=None, preferred_port=None):
     return candidates[0]
 
 
+def _resolve_port_id(port):
+    if not port:
+        return None
+    if "://" in str(port):
+        return str(port)
+    return os.path.realpath(port)
+
+
 def wait_for_new_port(known_ports, timeout=None, poll_interval=1.0):
     """
     Watches for a new serial port to appear that is not in known_ports.
@@ -98,17 +111,32 @@ def wait_for_new_port(known_ports, timeout=None, poll_interval=1.0):
     Returns the new port path/name or None if timed out.
     """
     import time
-    known_resolved = {os.path.realpath(p) for p in known_ports if p}
+    known_resolved = {_resolve_port_id(p) for p in known_ports if p}
     start_time = time.time()
 
     while True:
         current_candidates = list_candidate_ports()
         for p in current_candidates:
-            if os.path.realpath(p) not in known_resolved:
+            if _resolve_port_id(p) not in known_resolved:
                 return p
         if timeout is not None and (time.time() - start_time) >= timeout:
             return None
         time.sleep(poll_interval)
+
+
+def prompt_connect_now_or_later(prompt_text="Connect drone radios [n]ow or [l]ater? [n/l]: "):
+    """Prompt the user whether to connect now ('now') or defer ('later')."""
+    while True:
+        try:
+            choice = input(prompt_text).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nDeferring connection to later.")
+            return "later"
+        if choice in ("n", "now", "y", "yes"):
+            return "now"
+        if choice in ("l", "later", "skip", "wait"):
+            return "later"
+        print("Invalid choice. Please enter 'n' (now) or 'l' (later).")
 
 
 def prompt_assign_drone(port_name):
@@ -118,7 +146,10 @@ def prompt_assign_drone(port_name):
     """
     while True:
         try:
-            choice = input(f"\n[RADIO DETECTED] Port '{port_name}' detected.\nAssign to Scan drone (s) or Delivery drone (d)? [s/d]: ").strip().lower()
+            choice = input(
+                f"\n[RADIO DETECTED] Port '{port_name}' detected.\n"
+                "Assign to Scan drone (s) or Delivery drone (d)? [s/d]: "
+            ).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\nAssignment cancelled or input unavailable. Defaulting to Scan.")
             return "scan"
@@ -129,75 +160,144 @@ def prompt_assign_drone(port_name):
         print("Invalid choice. Please enter 's' for Scan or 'd' for Delivery.")
 
 
-def setup_radio_ports_interactive():
+def _select_or_wait_port(label, exclude_ports=None):
+    """Pick an available candidate port (excluding exclude_ports) or wait for a new plug-in."""
+    exclude_resolved = {_resolve_port_id(p) for p in (exclude_ports or []) if p}
+    candidates = [p for p in list_candidate_ports() if _resolve_port_id(p) not in exclude_resolved]
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    if len(candidates) > 1:
+        print(f"\n[INFO] Multiple candidate ports detected for {label}:")
+        for idx, p in enumerate(candidates, start=1):
+            info = inspect_port_info(p).strip()
+            print(f"  {idx}. {p}" + (f" ({info})" if info else ""))
+        while True:
+            try:
+                choice = input(
+                    f"Select port [1-{len(candidates)}] (Enter=1, 'w'=wait for new plug-in, 'l'=later): "
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print("\nSelection cancelled.")
+                return None
+            if choice == "":
+                return candidates[0]
+            if choice in ("l", "later"):
+                return None
+            if choice in ("w", "wait"):
+                break
+            if choice.isdigit() and 1 <= int(choice) <= len(candidates):
+                return candidates[int(choice) - 1]
+            print("Invalid selection.")
+        known = list(exclude_resolved) + candidates
+    else:
+        print(f"\n[INFO] No available telemetry radio detected yet for {label}.")
+        known = list(exclude_resolved)
+
+    print(f"[ACTION] Please insert the telemetry radio for {label} (Ctrl+C to cancel/defer)...")
+    try:
+        return wait_for_new_port(known_ports=known)
+    except KeyboardInterrupt:
+        print(f"\n[INFO] Cancelled waiting for {label}.")
+        return None
+
+
+def connect_missing_drones_interactive(scan_port=None, del_port=None, ask_initial=True, on_assigned=None):
+    """
+    Connect missing drone radio ports interactively without forcing both at startup.
+
+    - If both are already assigned, reports and returns immediately.
+    - If one is already assigned, only prompts for the other drone.
+    - If neither is assigned:
+      - When ask_initial=True, asks first whether to connect now or later.
+      - When connecting now, assigns the first radio, then asks whether to connect
+        the second drone now or later.
+    Returns (scan_port, del_port).
+    """
+    if scan_port and del_port:
+        print(f"[INFO] Both drones already assigned -> Scan: {scan_port} | Delivery: {del_port}")
+        return scan_port, del_port
+
+    def _assign(role, port):
+        nonlocal scan_port, del_port
+        if role == "scan":
+            scan_port = port
+            print(f"[OK] Assigned {port} -> SCAN DRONE (Drone 1)")
+            if on_assigned:
+                on_assigned("drone1", port)
+        else:
+            del_port = port
+            print(f"[OK] Assigned {port} -> DELIVERY DRONE (Drone 2)")
+            if on_assigned:
+                on_assigned("drone2", port)
+
+    # Case 1: One drone is already connected -> only ask for the other drone.
+    if scan_port or del_port:
+        existing_port = scan_port or del_port
+        existing_label = "Scan Drone (Drone 1)" if scan_port else "Delivery Drone (Drone 2)"
+        missing_role = "del" if scan_port else "scan"
+        missing_label = "DELIVERY DRONE (Drone 2)" if missing_role == "del" else "SCAN DRONE (Drone 1)"
+
+        print(f"[INFO] {existing_label} is already connected on {existing_port}.")
+        if ask_initial:
+            if prompt_connect_now_or_later(f"Connect {missing_label} [n]ow or [l]ater? [n/l]: ") == "later":
+                print(f"[INFO] {missing_label} deferred. GCS will wait until you connect it.")
+                return scan_port, del_port
+
+        chosen = _select_or_wait_port(missing_label, exclude_ports=[existing_port])
+        if chosen:
+            _assign(missing_role, chosen)
+        return scan_port, del_port
+
+    # Case 2: Neither drone is connected yet.
+    if ask_initial:
+        if prompt_connect_now_or_later("Connect drone radios [n]ow or [l]ater? [n/l]: ") == "later":
+            print("[INFO] Deferring drone radio connections. Starting GCS and waiting for connect...")
+            return None, None
+
+    first_port = _select_or_wait_port("first drone (Scan or Delivery)", exclude_ports=[])
+    if not first_port:
+        return None, None
+
+    role = prompt_assign_drone(first_port)
+    _assign(role, first_port)
+
+    other_role = "del" if role == "scan" else "scan"
+    other_label = "DELIVERY DRONE (Drone 2)" if other_role == "del" else "SCAN DRONE (Drone 1)"
+    if prompt_connect_now_or_later(f"\nConnect {other_label} [n]ow or [l]ater? [n/l]: ") == "later":
+        print(f"[INFO] {other_label} deferred. You can connect it later from the web UI or 'connect' command.")
+        return scan_port, del_port
+
+    second_port = _select_or_wait_port(other_label, exclude_ports=[first_port])
+    if second_port:
+        _assign(other_role, second_port)
+
+    return scan_port, del_port
+
+
+def setup_radio_ports_interactive(scan_port=None, del_port=None, on_assigned=None):
     """
     Interactive and dynamic device detection for Drone 1 (Scan) and Drone 2 (Delivery).
+    Supports connecting neither, one, or both drones at startup and connecting the rest later.
     Returns a tuple: (scan_port, del_port)
     """
     print("\n" + "=" * 60)
     print("        GCS DUAL-DRONE RADIO PORT CONFIGURATION")
     print("=" * 60)
 
-    initial_ports = list_candidate_ports()
-    scan_port = None
-    del_port = None
-
-    if len(initial_ports) == 0:
-        print("[INFO] No telemetry radios detected yet.")
-        print("[ACTION] Please insert the FIRST telemetry radio (Scan or Delivery)...")
-        first_port = wait_for_new_port(known_ports=[])
-        role = prompt_assign_drone(first_port)
-        if role == "scan":
-            scan_port = first_port
-            print(f"[OK] Assigned {first_port} -> SCAN DRONE (Drone 1)")
-            print("\n[ACTION] Please insert the SECOND telemetry radio for DELIVERY DRONE...")
-            second_port = wait_for_new_port(known_ports=[scan_port])
-            del_port = second_port
-            print(f"[OK] Assigned {second_port} -> DELIVERY DRONE (Drone 2)")
-        else:
-            del_port = first_port
-            print(f"[OK] Assigned {first_port} -> DELIVERY DRONE (Drone 2)")
-            print("\n[ACTION] Please insert the SECOND telemetry radio for SCAN DRONE...")
-            second_port = wait_for_new_port(known_ports=[del_port])
-            scan_port = second_port
-            print(f"[OK] Assigned {second_port} -> SCAN DRONE (Drone 1)")
-
-    elif len(initial_ports) == 1:
-        first_port = initial_ports[0]
-        role = prompt_assign_drone(first_port)
-        if role == "scan":
-            scan_port = first_port
-            print(f"[OK] Assigned {first_port} -> SCAN DRONE (Drone 1)")
-            print("\n[ACTION] Please insert the SECOND telemetry radio for DELIVERY DRONE...")
-            second_port = wait_for_new_port(known_ports=[scan_port])
-            del_port = second_port
-            print(f"[OK] Assigned {second_port} -> DELIVERY DRONE (Drone 2)")
-        else:
-            del_port = first_port
-            print(f"[OK] Assigned {first_port} -> DELIVERY DRONE (Drone 2)")
-            print("\n[ACTION] Please insert the SECOND telemetry radio for SCAN DRONE...")
-            second_port = wait_for_new_port(known_ports=[del_port])
-            scan_port = second_port
-            print(f"[OK] Assigned {second_port} -> SCAN DRONE (Drone 1)")
-
-    else:
-        # Two or more devices already plugged in
-        print(f"[INFO] Multiple candidate ports detected: {initial_ports}")
-        first_port = initial_ports[0]
-        role = prompt_assign_drone(first_port)
-        if role == "scan":
-            scan_port = first_port
-            del_port = initial_ports[1]
-            print(f"[OK] Assigned {scan_port} -> SCAN DRONE (Drone 1)")
-            print(f"[OK] Assigned {del_port} -> DELIVERY DRONE (Drone 2)")
-        else:
-            del_port = first_port
-            scan_port = initial_ports[1]
-            print(f"[OK] Assigned {del_port} -> DELIVERY DRONE (Drone 2)")
-            print(f"[OK] Assigned {scan_port} -> SCAN DRONE (Drone 1)")
+    scan_port, del_port = connect_missing_drones_interactive(
+        scan_port=scan_port,
+        del_port=del_port,
+        ask_initial=True,
+        on_assigned=on_assigned,
+    )
 
     print("=" * 60)
-    print(f"Configured Ports -> Scan Drone: {scan_port} | Delivery Drone: {del_port}")
+    print(
+        f"Configured Ports -> Scan Drone: {scan_port or 'WAITING (later)'} "
+        f"| Delivery Drone: {del_port or 'WAITING (later)'}"
+    )
     print("=" * 60 + "\n")
     return scan_port, del_port
 

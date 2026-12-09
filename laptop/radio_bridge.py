@@ -17,8 +17,9 @@ except ImportError:
 
 class RadioBridge:
     """Owns the laptop ground-radio serial port. Do not open COM13 elsewhere."""
-    def __init__(self, port=RADIO_PORT, baud=RADIO_BAUD):
+    def __init__(self, port=RADIO_PORT, baud=RADIO_BAUD, exclude_ports_fn=None):
         self.port, self.baud = port, baud
+        self.exclude_ports_fn = exclude_ports_fn
         self.serial = None
         self.requests = RequestManager()
         self.lock = threading.Lock()
@@ -55,8 +56,15 @@ class RadioBridge:
 
     def stop(self):
         self.running = False
-        if self.serial:
-            self.serial.close()
+        ser = self.serial
+        self.serial = None
+        if ser:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        if self.thread and self.thread.is_alive() and threading.current_thread() is not self.thread:
+            self.thread.join(timeout=1.5)
 
     def _reader(self):
         while self.running:
@@ -65,8 +73,13 @@ class RadioBridge:
             if ser is None or not ser.is_open:
                 try:
                     port = self.port
-                    if getattr(config, "AUTO_DETECT_PORTS", True) and detect_radio_port:
-                        detected = detect_radio_port(preferred_port=port)
+                    if (
+                        getattr(config, "AUTO_DETECT_PORTS", True)
+                        and detect_radio_port
+                        and not (port and "://" in str(port))
+                    ):
+                        excluded = self.exclude_ports_fn() if self.exclude_ports_fn else []
+                        detected = detect_radio_port(exclude_ports=excluded, preferred_port=port)
                         if detected:
                             port = detected
                             self.port = port

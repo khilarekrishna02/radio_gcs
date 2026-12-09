@@ -1,15 +1,26 @@
 from datetime import datetime
+import logging
 import math
 import os
+import sys
 import time
 import tempfile
 import threading
 from flask import Flask, jsonify, render_template, request, send_file
 import config
 try:
-    from port_detector import detect_radio_port, setup_radio_ports_interactive
+    from port_detector import (
+        connect_missing_drones_interactive,
+        detect_radio_port,
+        inspect_port_info,
+        list_candidate_ports,
+        setup_radio_ports_interactive,
+    )
 except ImportError:
+    connect_missing_drones_interactive = None
     detect_radio_port = None
+    inspect_port_info = None
+    list_candidate_ports = None
     setup_radio_ports_interactive = None
 from mission_planner import parse_kml_polygon, generate_reference_serpentine
 from radio_bridge import RadioBridge, list_serial_ports
@@ -21,19 +32,29 @@ from route_optimizer import (
 
 app = Flask(__name__, template_folder="templates")
 
-# Resolve ports for bridges (interactive dynamic detection runs in __main__)
-r1_port = config.RADIO_PORT
-r2_port = config.RADIO2_PORT
+# Resolve ports for bridges. When auto-detection is enabled and no explicit env
+# override was provided, start unassigned (None) so deferred drones wait cleanly
+# until connected via startup prompt, terminal 'connect', or the web UI.
+_auto_detect = getattr(config, "AUTO_DETECT_PORTS", True)
+_env_r1 = os.getenv("GCS_RADIO_PORT")
+_env_r2 = os.getenv("GCS_RADIO2_PORT")
+r1_port = _env_r1 if _env_r1 else (None if _auto_detect else config.RADIO_PORT)
+r2_port = _env_r2 if _env_r2 else (None if _auto_detect else config.RADIO2_PORT)
 
 bridge = RadioBridge(
     r1_port,
-    config.RADIO_BAUD
+    config.RADIO_BAUD,
+    exclude_ports_fn=lambda: [drone2_bridge.port] if drone2_bridge.port else [],
 )                                  # bridge for drone 1 (Scan)
 
 drone2_bridge = RadioBridge(
     r2_port,
-    config.RADIO2_BAUD
+    config.RADIO2_BAUD,
+    exclude_ports_fn=lambda: [bridge.port] if bridge.port else [],
 )                                  # bridge for drone 2 (Delivery)
+
+radio_lock = threading.RLock()
+interactive_connect_lock = threading.Lock()
 
 bridge_errors = {
     "drone1": None,
@@ -103,19 +124,84 @@ execute_state = {"running": False, "step": "idle", "failure": None, "done": Fals
 execute_lock = threading.Lock()
 
 
+def _resolve_port_id(port):
+    if not port:
+        return None
+    if "://" in str(port):
+        return str(port)
+    return os.path.realpath(str(port))
+
+
+def _drone_bridge_and_other(drone_name):
+    if drone_name == "drone1":
+        return bridge, drone2_bridge, "drone2"
+    if drone_name == "drone2":
+        return drone2_bridge, bridge, "drone1"
+    raise ValueError(f"Unknown drone '{drone_name}'")
+
+
 def ensure_radio(radio, drone_name):
-    if not radio.running:
-        try:
-            radio.start()
-            bridge_errors[drone_name] = None
+    with radio_lock:
+        if not radio.running:
+            if not radio.port:
+                raise RuntimeError(
+                    f"{drone_name} radio is not connected yet. Connect it first."
+                )
+            try:
+                radio.start()
+                bridge_errors[drone_name] = None
+            except Exception as exc:
+                bridge_errors[drone_name] = str(exc)
+                raise RuntimeError(
+                    f"Cannot open {drone_name} radio "
+                    f"on {radio.port}: {exc}"
+                )
 
-        except Exception as exc:
-            bridge_errors[drone_name] = str(exc)
 
-            raise RuntimeError(
-                f"Cannot open {drone_name} radio "
-                f"on {radio.port}: {exc}"
+def assign_and_connect_drone(drone_name, requested_port):
+    """Assign a port (or 'auto') to drone1/drone2 and open its ground radio."""
+    target_bridge, other_bridge, other_name = _drone_bridge_and_other(drone_name)
+
+    with radio_lock:
+        port = str(requested_port).strip() if requested_port is not None else ""
+        if not port:
+            raise ValueError(f"No port specified for {drone_name}.")
+
+        excluded = [other_bridge.port] if other_bridge.port else []
+        if port.lower() == "auto":
+            if not detect_radio_port:
+                raise RuntimeError("Port auto-detection is unavailable.")
+            detected = detect_radio_port(exclude_ports=excluded, preferred_port=None)
+            # detect_radio_port returns None when no candidates exist and preferred_port=None
+            if not detected:
+                raise LookupError(
+                    f"No available radio port detected for {drone_name}. Plug in the radio and try again."
+                )
+            port = detected
+
+        if other_bridge.port and _resolve_port_id(port) == _resolve_port_id(other_bridge.port):
+            raise ValueError(
+                f"Port '{port}' is already assigned to {other_name}."
             )
+
+        prev_port = target_bridge.port
+        was_running = target_bridge.running
+        if was_running and _resolve_port_id(prev_port) == _resolve_port_id(port):
+            return target_bridge.port
+
+        if was_running:
+            target_bridge.stop()
+
+        target_bridge.port = port
+        bridge_errors[drone_name] = None
+        try:
+            ensure_radio(target_bridge, drone_name)
+        except Exception:
+            if not was_running:
+                target_bridge.port = prev_port
+            raise
+        return port
+
 
 @app.route('/api/targets', methods=['GET'])
 def get_detected_targets():
@@ -127,31 +213,35 @@ def home():
     return render_template("index.html")
 
 
+def _drone_status_payload(radio, drone_name, extra=None):
+    last_rx = radio.last_rx
+    data = {
+        "radio_configured": bool(radio.port),
+        "radio_running": radio.running,
+        "radio_port": radio.port,
+        "radio_error": bridge_errors[drone_name],
+        "telemetry": radio.telemetry,
+        "events": radio.events[-15:],
+        "port_open": radio.port_open,
+        "link_age": (time.time() - last_rx) if last_rx else None,
+    }
+    if extra:
+        data.update(extra)
+    return data
+
+
 @app.get("/api/status")
 def status():
-    last_rx = bridge.last_rx
-    drone1_data = {
-        "radio_running": bridge.running,
-        "radio_port": bridge.port,
-        "radio_error": bridge_errors["drone1"],
-        "telemetry": bridge.telemetry,
-        "events": bridge.events[-15:],
-        "mission": mission_meta,
-        "port_open": bridge.port_open,
-        "link_age": (time.time() - last_rx) if last_rx else None,
-        "execute": execute_state
-    }
-    drone2_rx = drone2_bridge.last_rx
-    drone2_data = {
-        "radio_running": drone2_bridge.running,
-        "radio_port": drone2_bridge.port,
-        "radio_error": bridge_errors["drone2"],
-        "telemetry": drone2_bridge.telemetry,
-        "events": drone2_bridge.events[-15:],
-        "mission": drone2_mission_meta,
-        "port_open": drone2_bridge.port_open,
-        "link_age": (time.time() - drone2_rx) if drone2_rx else None,
-    }
+    drone1_data = _drone_status_payload(
+        bridge,
+        "drone1",
+        {"mission": mission_meta, "execute": execute_state},
+    )
+    drone2_data = _drone_status_payload(
+        drone2_bridge,
+        "drone2",
+        {"mission": drone2_mission_meta},
+    )
     # Return both top-level keys (for Drone 1 UI backward compatibility) and drone1/drone2 objects
     return jsonify({
         **drone1_data,
@@ -162,7 +252,84 @@ def status():
 
 @app.get("/api/ports")
 def ports():
-    return jsonify(list_serial_ports())
+    comport_map = {}
+    for entry in list_serial_ports():
+        dev = entry.get("device")
+        if dev:
+            comport_map[_resolve_port_id(dev)] = entry
+
+    candidates = list_candidate_ports() if list_candidate_ports else [e["device"] for e in list_serial_ports()]
+    d1_id = _resolve_port_id(bridge.port) if bridge.port else None
+    d2_id = _resolve_port_id(drone2_bridge.port) if drone2_bridge.port else None
+
+    result = []
+    seen = set()
+    for p in candidates:
+        pid = _resolve_port_id(p)
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        meta = comport_map.get(pid, {})
+        desc = meta.get("description") or (inspect_port_info(p).strip() if inspect_port_info else "")
+        in_use_by = "drone1" if pid == d1_id else ("drone2" if pid == d2_id else None)
+        result.append({
+            "device": p,
+            "description": desc,
+            "in_use_by": in_use_by,
+        })
+    return jsonify(result)
+
+
+@app.post("/api/connect")
+def connect_drones():
+    """Connect one or both deferred drone radios on demand."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON body."}), 400
+
+    targets = {}
+    for name in ("drone1", "drone2"):
+        val = data.get(name)
+        if isinstance(val, dict):
+            port = val.get("port")
+        else:
+            port = val
+        if port is not None and str(port).strip():
+            targets[name] = str(port).strip()
+
+    if not targets:
+        return jsonify({"error": "Select at least one drone port to connect."}), 400
+
+    connected = {}
+    try:
+        with radio_lock:
+            if (
+                "drone1" in targets
+                and "drone2" in targets
+                and targets["drone1"].lower() != "auto"
+                and targets["drone2"].lower() != "auto"
+                and _resolve_port_id(targets["drone1"]) == _resolve_port_id(targets["drone2"])
+            ):
+                return jsonify({"error": "Drone 1 and Drone 2 cannot use the same serial port."}), 400
+
+            for name in ("drone1", "drone2"):
+                if name in targets:
+                    connected[name] = assign_and_connect_drone(name, targets[name])
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+    parts = [f"{k} ({v})" for k, v in connected.items()]
+    return jsonify({
+        "ok": True,
+        "message": "Connected " + ", ".join(parts) + ".",
+        "connected": connected,
+        "drone1": _drone_status_payload(bridge, "drone1"),
+        "drone2": _drone_status_payload(drone2_bridge, "drone2"),
+    })
 
 
 @app.post("/api/generate")
@@ -711,32 +878,128 @@ def _radio_supervisor():
         time.sleep(3)
 
 
+def _on_port_assigned(role, port):
+    target_bridge = bridge if role == "drone1" else drone2_bridge
+    with radio_lock:
+        if target_bridge.running and _resolve_port_id(target_bridge.port) == _resolve_port_id(port):
+            return
+        if target_bridge.running:
+            target_bridge.stop()
+        target_bridge.port = port
+    try:
+        ensure_radio(target_bridge, role)
+        print(f"[OK] {role} ground radio opened on {port}.")
+    except Exception as exc:
+        print(f"[WARN] {role} radio ({port}): {exc}")
+
+
+def _print_cli_status():
+    for label, role, b in (
+        ("Scan Drone (Drone 1)", "drone1", bridge),
+        ("Delivery Drone (Drone 2)", "drone2", drone2_bridge),
+    ):
+        if b.running and b.port_open:
+            state = f"CONNECTED on {b.port}"
+        elif b.port:
+            err = bridge_errors.get(role)
+            state = f"ASSIGNED ({b.port}) - {err or 'waiting to open'}"
+        else:
+            state = "WAITING (not connected yet)"
+        print(f"  {label}: {state}")
+
+
+def _terminal_cli_loop(flask_thread):
+    if sys.stdin is None or sys.stdin.closed:
+        flask_thread.join()
+        return
+
+    time.sleep(0.3)
+    print("\n[GCS] Commands: 'connect' (connect remaining drone(s)), 'status', 'quit'")
+
+    while flask_thread.is_alive():
+        try:
+            cmd = input("gcs> ").strip().lower()
+        except EOFError:
+            # Non-interactive stdin (piped/background): keep web server alive
+            flask_thread.join()
+            return
+        except KeyboardInterrupt:
+            print("\n[GCS] Shutting down...")
+            return
+
+        if cmd in ("",):
+            continue
+        if cmd in ("connect", "c"):
+            if not connect_missing_drones_interactive:
+                print("[WARN] Interactive port detector unavailable.")
+                continue
+            with interactive_connect_lock:
+                d1 = bridge.port if (bridge.port and bridge.running) else None
+                d2 = drone2_bridge.port if (drone2_bridge.port and drone2_bridge.running) else None
+                p_scan, p_del = connect_missing_drones_interactive(
+                    scan_port=d1,
+                    del_port=d2,
+                    ask_initial=False,
+                    on_assigned=_on_port_assigned,
+                )
+                if p_scan and not bridge.port:
+                    _on_port_assigned("drone1", p_scan)
+                if p_del and not drone2_bridge.port:
+                    _on_port_assigned("drone2", p_del)
+        elif cmd in ("status", "s"):
+            _print_cli_status()
+        elif cmd in ("help", "h", "?"):
+            print("Commands: connect | status | quit")
+        elif cmd in ("quit", "exit", "q"):
+            print("[GCS] Shutting down...")
+            return
+        else:
+            print("Unknown command. Type 'connect', 'status', or 'quit'.")
+
+
 if __name__ == "__main__":
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
     os.makedirs(config.MISSION_DIR, exist_ok=True)
 
-    if getattr(config, "AUTO_DETECT_PORTS", True) and setup_radio_ports_interactive:
-        p_scan, p_del = setup_radio_ports_interactive()
-        if p_scan:
-            bridge.port = p_scan
-        if p_del:
-            drone2_bridge.port = p_del
+    is_virtual_socket = bool(bridge.port and str(bridge.port).startswith("socket://"))
+    if (
+        getattr(config, "AUTO_DETECT_PORTS", True)
+        and setup_radio_ports_interactive
+        and not (bridge.port and drone2_bridge.port)
+        and not is_virtual_socket
+    ):
+        p_scan, p_del = setup_radio_ports_interactive(
+            scan_port=bridge.port,
+            del_port=drone2_bridge.port,
+            on_assigned=_on_port_assigned,
+        )
+        bridge.port = p_scan
+        drone2_bridge.port = p_del
 
     try:
-        if bridge.port:
+        if bridge.port and not bridge.running:
             ensure_radio(bridge, "drone1")
     except Exception as exc:
         print(f"[WARN] Scan drone radio ({bridge.port}): {exc}")
 
     try:
-        if drone2_bridge.port:
+        if drone2_bridge.port and not drone2_bridge.running:
             ensure_radio(drone2_bridge, "drone2")
     except Exception as exc:
         print(f"[WARN] Delivery drone radio ({drone2_bridge.port}): {exc}")
 
     threading.Thread(target=_radio_supervisor, daemon=True, name="radio-supervisor").start()
     print(f"[GCS] Starting web server on http://{config.WEB_HOST}:{config.WEB_PORT}")
-    app.run(host=config.WEB_HOST, 
-            port=config.WEB_PORT, 
-            debug=False, 
-            use_reloader=False, 
-            threaded=True)
+    flask_thread = threading.Thread(
+        target=lambda: app.run(
+            host=config.WEB_HOST,
+            port=config.WEB_PORT,
+            debug=False,
+            use_reloader=False,
+            threaded=True,
+        ),
+        daemon=True,
+        name="flask-web-server",
+    )
+    flask_thread.start()
+    _terminal_cli_loop(flask_thread)
