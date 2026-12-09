@@ -14,6 +14,8 @@ try:
         detect_radio_port,
         inspect_port_info,
         list_candidate_ports,
+        list_usb_radio_candidates,
+        probe_jetson_radio_port,
         setup_radio_ports_interactive,
     )
 except ImportError:
@@ -21,6 +23,8 @@ except ImportError:
     detect_radio_port = None
     inspect_port_info = None
     list_candidate_ports = None
+    list_usb_radio_candidates = None
+    probe_jetson_radio_port = None
     setup_radio_ports_interactive = None
 from mission_planner import parse_kml_polygon, generate_reference_serpentine
 from radio_bridge import RadioBridge, list_serial_ports
@@ -202,6 +206,9 @@ def assign_and_connect_drone(drone_name, requested_port):
             target_bridge.stop()
 
         target_bridge.port = port
+        if drone_name == "drone1":
+            global _drone1_auto_assigned
+            _drone1_auto_assigned = False
         bridge_errors[drone_name] = None
         try:
             ensure_radio(target_bridge, drone_name)
@@ -210,6 +217,73 @@ def assign_and_connect_drone(drone_name, requested_port):
                 target_bridge.port = prev_port
             raise
         return port
+
+
+_drone1_auto_assigned = False
+
+
+def try_auto_connect_drone1():
+    """Automatically find and connect Drone 1 (Jetson) radio without blocking on prompts."""
+    global _drone1_auto_assigned
+    if not getattr(config, "AUTO_DETECT_PORTS", True) or os.getenv("GCS_RADIO_PORT"):
+        return False
+    if not list_usb_radio_candidates:
+        return False
+
+    with radio_lock:
+        excluded = [drone2_bridge.port] if drone2_bridge.port else []
+        candidates = list_usb_radio_candidates(exclude_ports=excluded)
+        if not candidates:
+            return False
+
+        if bridge.port is None:
+            if len(candidates) == 1:
+                chosen = candidates[0]
+            elif probe_jetson_radio_port:
+                chosen = probe_jetson_radio_port(candidates, baud=bridge.baud, timeout=1.4)
+            else:
+                chosen = candidates[0]
+            if not chosen:
+                return False
+
+            prev_port = bridge.port
+            bridge.port = chosen
+            bridge_errors["drone1"] = None
+            try:
+                ensure_radio(bridge, "drone1")
+                _drone1_auto_assigned = True
+                print(f"[OK] Auto-connected Scan Drone (Jetson) on {chosen}.")
+                return True
+            except Exception as exc:
+                bridge.port = prev_port
+                bridge_errors["drone1"] = str(exc)
+                return False
+
+        if (
+            _drone1_auto_assigned
+            and bridge.running
+            and bridge.last_rx is None
+            and probe_jetson_radio_port
+            and len(candidates) > 1
+        ):
+            others = [c for c in candidates if _resolve_port_id(c) != _resolve_port_id(bridge.port)]
+            if not others:
+                return False
+            found = probe_jetson_radio_port(others, baud=bridge.baud, timeout=1.2)
+            if not found:
+                return False
+            bridge.stop()
+            bridge.port = found
+            bridge_errors["drone1"] = None
+            try:
+                ensure_radio(bridge, "drone1")
+                print(f"[OK] Switched Scan Drone (Jetson) auto-connect to {found}.")
+                return True
+            except Exception as exc:
+                bridge_errors["drone1"] = str(exc)
+                return False
+
+    return False
 
 
 @app.route('/api/targets', methods=['GET'])
@@ -981,8 +1055,13 @@ def execute_status():
 
 
 def _radio_supervisor():
-    """Opens ground radios as soon as they are assigned and plugged in (bridge handles reconnects)."""
+    """Auto-discovers Jetson radio and opens assigned ground radios as soon as plugged in."""
     while True:
+        try:
+            if bridge.port is None or (_drone1_auto_assigned and bridge.running and bridge.last_rx is None):
+                try_auto_connect_drone1()
+        except Exception:
+            pass
         if bridge.port and not bridge.running:
             try:
                 ensure_radio(bridge, "drone1")
@@ -997,8 +1076,11 @@ def _radio_supervisor():
 
 
 def _on_port_assigned(role, port):
+    global _drone1_auto_assigned
     target_bridge = bridge if role == "drone1" else drone2_bridge
     with radio_lock:
+        if role == "drone1":
+            _drone1_auto_assigned = False
         if target_bridge.running and _resolve_port_id(target_bridge.port) == _resolve_port_id(port):
             return
         if target_bridge.running:
@@ -1080,8 +1162,10 @@ if __name__ == "__main__":
     os.makedirs(config.MISSION_DIR, exist_ok=True)
 
     is_virtual_socket = bool(bridge.port and str(bridge.port).startswith("socket://"))
+    interactive_startup = os.getenv("GCS_INTERACTIVE_PORTS", "0").lower() in ("1", "true", "yes")
     if (
-        getattr(config, "AUTO_DETECT_PORTS", True)
+        interactive_startup
+        and getattr(config, "AUTO_DETECT_PORTS", True)
         and setup_radio_ports_interactive
         and not (bridge.port and drone2_bridge.port)
         and not is_virtual_socket
@@ -1093,6 +1177,12 @@ if __name__ == "__main__":
         )
         bridge.port = p_scan
         drone2_bridge.port = p_del
+    elif (
+        getattr(config, "AUTO_DETECT_PORTS", True)
+        and not bridge.port
+        and not is_virtual_socket
+    ):
+        try_auto_connect_drone1()
 
     try:
         if bridge.port and not bridge.running:

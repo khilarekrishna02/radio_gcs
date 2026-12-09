@@ -389,18 +389,28 @@ def detect_radio_port(
     if env_port and os.path.exists(env_port):
 
         if os.path.realpath(env_port) not in exclude_resolved:
+            env_info = inspect_port_info(env_port)
+            looks_like_pixhawk = (
+                "ttyacm" in env_port.lower()
+                or any(ident in env_info for ident in PIXHAWK_IDENTIFIERS)
+            ) and not any(ident in env_info for ident in RADIO_IDENTIFIERS)
+            if looks_like_pixhawk and exclude_port is None:
+                logger.warning(
+                    "Configured radio port %s looks like a Pixhawk; scanning other ports first.",
+                    env_port,
+                )
+            else:
+                logger.info(
+                    "Using configured radio port: %s",
+                    env_port
+                )
 
-            logger.info(
-                "Using configured radio port: %s",
+                return env_port
+        else:
+            logger.warning(
+                "Configured radio port %s is the excluded Pixhawk port.",
                 env_port
             )
-
-            return env_port
-
-        logger.warning(
-            "Configured radio port %s is the excluded Pixhawk port.",
-            env_port
-        )
 
     # Check preferred port
     if preferred_port and os.path.exists(preferred_port):

@@ -5,17 +5,21 @@ across Linux (/dev/ttyUSB*, /dev/serial/by-id/*) and Windows (COM ports).
 """
 
 import glob
+import json
 import os
+import time
 import serial
 import serial.tools.list_ports
 
 RADIO_IDENTIFIERS = [
     "sik", "radio", "ft232", "cp210", "ch340", "ch341", "pl2303", "uart bridge",
-    "0403:6001",  # FTDI FT232R
-    "0403:6015",  # FTDI FT231X
-    "10c4:ea60",  # Silicon Labs CP210x
-    "1a86:7523",  # QinHeng CH340
+    "silicon labs", "0403:6001", "0403:6015", "10c4:ea60", "1a86:7523",
 ]
+
+IGNORED_PORT_IDENTIFIERS = (
+    "bluetooth",
+    "bthenum",
+)
 
 
 def list_candidate_ports():
@@ -79,21 +83,87 @@ def detect_radio_port(exclude_ports=None, preferred_port=None):
     """
     if exclude_ports is None:
         exclude_ports = []
-    exclude_resolved = [os.path.realpath(p) for p in exclude_ports if p]
+    exclude_resolved = [_resolve_port_id(p) for p in exclude_ports if p]
 
-    candidates = [p for p in list_candidate_ports() if os.path.realpath(p) not in exclude_resolved]
+    candidates = [p for p in list_candidate_ports() if _resolve_port_id(p) not in exclude_resolved]
 
     if not candidates:
         return preferred_port
 
+    non_bt = [
+        p for p in candidates
+        if not any(ig in inspect_port_info(p) for ig in IGNORED_PORT_IDENTIFIERS)
+    ]
+    pool = non_bt or candidates
+
     # 1. Match descriptors
-    for p in candidates:
+    for p in pool:
         info = inspect_port_info(p)
         if any(ident in info for ident in RADIO_IDENTIFIERS) or "ttyusb" in p.lower():
             return p
 
     # 2. Return first available candidate
-    return candidates[0]
+    return pool[0]
+
+
+def list_usb_radio_candidates(exclude_ports=None):
+    """Return likely USB/SiK radio ports, excluding already-assigned and Bluetooth ports."""
+    exclude_resolved = {_resolve_port_id(p) for p in (exclude_ports or []) if p}
+    candidates = [p for p in list_candidate_ports() if _resolve_port_id(p) not in exclude_resolved]
+    preferred = []
+    fallback = []
+    for p in candidates:
+        info = inspect_port_info(p)
+        if any(ig in info for ig in IGNORED_PORT_IDENTIFIERS):
+            continue
+        if any(ident in info for ident in RADIO_IDENTIFIERS) or "ttyusb" in p.lower():
+            preferred.append(p)
+        else:
+            fallback.append(p)
+    return preferred or fallback
+
+
+def probe_jetson_radio_port(candidates, baud=57600, timeout=1.4):
+    """Listen briefly on candidate ports for Jetson v1 JSON telemetry or PING response."""
+    ping_frame = (
+        json.dumps({"v": 1, "type": "PING", "request_id": "probe", "payload": {}}, separators=(",", ":"))
+        + "\n"
+    ).encode("utf-8")
+
+    for port in candidates:
+        ser = None
+        try:
+            ser = serial.serial_for_url(port, baudrate=baud, timeout=0.2, write_timeout=1)
+            deadline = time.time() + timeout
+            ping_sent = False
+            while time.time() < deadline:
+                if not ping_sent and (deadline - time.time()) <= (timeout - 0.35):
+                    try:
+                        ser.write(ping_frame)
+                        ser.flush()
+                    except Exception:
+                        pass
+                    ping_sent = True
+                raw = ser.readline()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw.decode("utf-8", errors="ignore").strip())
+                except Exception:
+                    continue
+                if isinstance(msg, dict) and msg.get("v") == 1 and msg.get("type") in (
+                    "TELEMETRY", "EVENT", "RESPONSE", "TARGET"
+                ):
+                    return port
+        except Exception:
+            continue
+        finally:
+            if ser is not None:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+    return None
 
 
 def _resolve_port_id(port):
