@@ -456,6 +456,13 @@ class RadioBridge:
         # START MISSION
         # ----------------------------------------------
 
+        if kind == "MODE_REQUEST":
+            if payload.get("operator_confirmed") is not True:
+                raise PermissionError("Operator confirmation is required")
+            mode = payload.get("mode")
+            result = self.pixhawk.set_mode(mode)
+            return result, f"Pixhawk confirmed {mode} mode"
+
         if kind == "START_REQUEST":
 
             if payload.get("operator_confirmed") is not True:
@@ -493,6 +500,7 @@ class RadioBridge:
                     "yaw": round(t["yaw"], 4) if isinstance(t.get("yaw"), (int, float)) else 0.0,
                     "satellites_visible": t.get("satellites_visible"),
                     "gps_fix": t.get("gps_fix"),
+                    "pixhawk_heartbeat_age": self.pixhawk.heartbeat_age(),
                 }
 
                 self.send(

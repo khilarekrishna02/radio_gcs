@@ -671,6 +671,10 @@
                             <span class="nav-num">05</span>
                             <span>Calculate Distance</span>
                         </button>
+                        <button type="button" class="nav-item" data-d1-section="sec-d1-control">
+                            <span class="nav-num">06</span>
+                            <span>Drone Control</span>
+                        </button>
                     </aside>
 
                     <!-- CENTER STAGE (SIDEBAR-SWITCHED SECTIONS) -->
@@ -819,8 +823,6 @@
                             
                             <div class="actions">
                                 <button class="btn" id="ping-btn">Check Pi link</button>
-                                <button class="btn green" id="arm-btn">ARM</button>
-                                <button class="btn warn" id="disarm-btn">DISARM</button>
                             </div>
                         </section>
 
@@ -943,6 +945,35 @@
                                 <span>Drone &rarr; point:&nbsp;<strong id="calc-result" style="color: var(--amber);">-- ground / -- straight-line</strong></span>
                             </div>
                         </section>
+                        <!-- DRONE 1: MANUAL FLIGHT CONTROLS -->
+                        <section class="panel sub-section" id="sec-d1-control">
+                            <div class="section-head">
+                                <div>
+                                    <h2>06 / Drone Control</h2>
+                                    <div class="muted">Drone 1 — Surveillance · commands require operator confirmation.</div>
+                                </div>
+                            </div>
+                            <div class="telemetry">
+                                <div class="metric"><div class="label">FLIGHT MODE</div><div class="value" id="d1-control-mode">—</div></div>
+                                <div class="metric"><div class="label">ARM STATE</div><div class="value" id="d1-control-armed">—</div></div>
+                                <div class="metric"><div class="label">GPS SATELLITES</div><div class="value" id="d1-control-sat">—</div></div>
+                            </div>
+                            <div class="statusline"><span id="d1-control-link">Waiting for fresh Pixhawk telemetry…</span></div>
+                            <h3>Motor Controls</h3>
+                            <div class="actions">
+                                <button type="button" class="btn green" id="arm-btn" disabled>ARM</button>
+                                <button type="button" class="btn warn" id="disarm-btn" disabled>DISARM</button>
+                            </div>
+                            <h3>Flight Mode Controls</h3>
+                            <div class="actions">
+                                <button type="button" class="btn" data-flight-drone="1" data-flight-mode="STABILIZE" aria-pressed="false" disabled>STABILIZE</button>
+                                <button type="button" class="btn" data-flight-drone="1" data-flight-mode="ALT_HOLD" aria-pressed="false" disabled>ALT HOLD</button>
+                                <button type="button" class="btn" data-flight-drone="1" data-flight-mode="LOITER" aria-pressed="false" disabled>LOITER</button>
+                                <button type="button" class="btn warn" data-flight-drone="1" data-flight-mode="LAND" aria-pressed="false" disabled>LAND</button>
+                            </div>
+                            <div class="muted" style="margin-top:12px;line-height:1.6;">Mode changes can interrupt an autonomous mission. STABILIZE and ALT HOLD require an RC pilot ready to take control. LAND descends at the current position; verify the landing area. DISARM only after landing. Use RC for immediate takeover.</div>
+                            <div class="statusline"><span id="d1-control-result" role="status">No command sent.</span></div>
+                        </section>
                     </div>
 
                     <!-- RIGHT STICKY COLUMN: DRONE 1 LIVE TELEMETRY -->
@@ -998,6 +1029,10 @@
                         <button type="button" class="nav-item" data-d2-section="sec-d2-map">
                             <span class="nav-num">03</span>
                             <span>Mission Map</span>
+                        </button>
+                        <button type="button" class="nav-item" data-d2-section="sec-d2-control">
+                            <span class="nav-num">04</span>
+                            <span>Drone Control</span>
                         </button>
                     </aside>
 
@@ -1077,10 +1112,6 @@
                                     <div style="margin-left:auto;"><button class="btn green" id="d2-start-btn" disabled>Start Mission</button></div>
                                 </div>
                             </div>
-                            <div class="actions" style="margin-top:12px;">
-                                <button class="btn green" id="d2-arm-btn" disabled>ARM</button>
-                                <button class="btn warn" id="d2-disarm-btn" disabled>DISARM</button>
-                            </div>
                         </section>
 
                         <!-- DRONE 2 SECTION 03: RESCUE MISSION MAP -->
@@ -1100,6 +1131,35 @@
                                 Blue line: planned outbound route · Dashed amber: planned return leg (actual RTL uses Pixhawk home and settings).
                             </div>
                             <div class="muted" style="margin-top:8px;">Preview only. Live detections do not modify a generated mission. Verify the actual uploaded mission, flight area, home and RTL settings separately.</div>
+                        </section>
+                        <!-- DRONE 2: MANUAL FLIGHT CONTROLS -->
+                        <section class="panel sub-section" id="sec-d2-control">
+                            <div class="section-head">
+                                <div>
+                                    <h2>04 / Drone Control</h2>
+                                    <div class="muted">Drone 2 — Delivery · commands require operator confirmation.</div>
+                                </div>
+                            </div>
+                            <div class="telemetry">
+                                <div class="metric"><div class="label">FLIGHT MODE</div><div class="value" id="d2-control-mode">—</div></div>
+                                <div class="metric"><div class="label">ARM STATE</div><div class="value" id="d2-control-armed">—</div></div>
+                                <div class="metric"><div class="label">GPS SATELLITES</div><div class="value" id="d2-control-sat">—</div></div>
+                            </div>
+                            <div class="statusline"><span id="d2-control-link">Waiting for fresh Pixhawk telemetry…</span></div>
+                            <h3>Motor Controls</h3>
+                            <div class="actions">
+                                <button type="button" class="btn green" id="d2-arm-btn" disabled>ARM</button>
+                                <button type="button" class="btn warn" id="d2-disarm-btn" disabled>DISARM</button>
+                            </div>
+                            <h3>Flight Mode Controls</h3>
+                            <div class="actions">
+                                <button type="button" class="btn" data-flight-drone="2" data-flight-mode="STABILIZE" aria-pressed="false" disabled>STABILIZE</button>
+                                <button type="button" class="btn" data-flight-drone="2" data-flight-mode="ALT_HOLD" aria-pressed="false" disabled>ALT HOLD</button>
+                                <button type="button" class="btn" data-flight-drone="2" data-flight-mode="LOITER" aria-pressed="false" disabled>LOITER</button>
+                                <button type="button" class="btn warn" data-flight-drone="2" data-flight-mode="LAND" aria-pressed="false" disabled>LAND</button>
+                            </div>
+                            <div class="muted" style="margin-top:12px;line-height:1.6;">Mode changes can interrupt an autonomous mission. STABILIZE and ALT HOLD require an RC pilot ready to take control. LAND descends at the current position; verify the landing area. DISARM only after landing. Use RC for immediate takeover.</div>
+                            <div class="statusline"><span id="d2-control-result" role="status">No command sent.</span></div>
                         </section>
                     </div>
 
@@ -1246,14 +1306,104 @@
     <script>
         const $ = id => document.getElementById(id);
         let generated = false, sent = false, uploaded = false, executing = false, linkAlive = false;
-        let d2ControlBusy = false, d2ControlFresh = false, d2ArmState = 'UNKNOWN';
+        // Control state is independent for each aircraft and expires even if polling stalls.
+        const flightControls = {
+            1: {freshUntil: 0, busy: false, remoteBusy: false, mode: 'UNKNOWN', armed: 'UNKNOWN', sat: null},
+            2: {freshUntil: 0, busy: false, remoteBusy: false, mode: 'UNKNOWN', armed: 'UNKNOWN', sat: null}
+        };
 
-        function updateDrone2FlightButtons() {
-            const armBtn = $('d2-arm-btn');
-            const disarmBtn = $('d2-disarm-btn');
-            if (armBtn) armBtn.disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'DISARMED';
-            if (disarmBtn) disarmBtn.disabled = d2ControlBusy || !d2ControlFresh || d2ArmState !== 'ARMED';
+        function flightControlFresh(n) {
+            return performance.now() < flightControls[n].freshUntil;
         }
+
+        function updateFlightButtons() {
+            for (const n of [1, 2]) {
+                const c = flightControls[n];
+                const fresh = flightControlFresh(n);
+                const blocked = !fresh || c.busy || c.remoteBusy;
+                const prefix = n === 1 ? '' : 'd2-';
+                $(prefix + 'arm-btn').disabled = blocked || c.armed !== 'DISARMED';
+                $(prefix + 'disarm-btn').disabled = blocked || c.armed !== 'ARMED';
+                $('d' + n + '-control-mode').textContent = fresh ? c.mode : '—';
+                $('d' + n + '-control-armed').textContent = fresh ? c.armed : '—';
+                showNum('d' + n + '-control-sat', fresh ? c.sat : null, 0);
+                $('d' + n + '-control-link').textContent = c.busy ? 'Command pending — verify actual aircraft state'
+                    : !fresh ? 'Radio or Pixhawk heartbeat unavailable / stale'
+                    : c.remoteBusy ? 'Another command or mission-start sequence is in progress'
+                    : 'Radio and Pixhawk heartbeat current';
+                document.querySelectorAll('[data-flight-drone="' + n + '"]').forEach(b => {
+                    const active = fresh && c.mode === b.dataset.flightMode;
+                    b.disabled = blocked || active;
+                    b.classList.toggle('primary', active);
+                    b.setAttribute('aria-pressed', String(active));
+                });
+            }
+        }
+
+        function syncFlightControl(n, status, t, requestStarted) {
+            const c = flightControls[n];
+            // Ignore status replies started before the last command completed.
+            if (requestStarted < (c.cutoff || 0)) return;
+            const age = Date.now() / 1000 - Number(t.last_update);
+            const hb = t.pixhawk_heartbeat_age;
+            const fresh = !!(status.port_open && typeof status.link_age === 'number' &&
+                status.link_age >= 0 && status.link_age < 5 && t.last_update && age >= 0 && age < 5 &&
+                typeof hb === 'number' && Number.isFinite(hb) && hb >= 0 && hb + age < 5);
+            c.freshUntil = fresh ? performance.now() + (5 - hb - age) * 1000 : 0;
+            c.mode = typeof t.mode === 'string' ? t.mode.toUpperCase() : 'UNKNOWN';
+            c.armed = (t.armed === true || t.armed === 'ARMED') ? 'ARMED'
+                : (t.armed === false || t.armed === 'DISARMED') ? 'DISARMED' : 'UNKNOWN';
+            c.sat = t.satellites_visible;
+            c.remoteBusy = !!status.control_busy;
+        }
+
+        async function sendFlightControl(n, action, mode) {
+            const c = flightControls[n];
+            if (!flightControlFresh(n) || c.busy || c.remoteBusy) return;
+            if (action === 'arm' && c.armed !== 'DISARMED') return;
+            if (action === 'disarm' && c.armed !== 'ARMED') return;
+            const label = action === 'mode' ? mode : action.toUpperCase();
+            const warning = action === 'arm' ? 'Aircraft on the ground, clear area, safe to arm?'
+                : action === 'disarm' ? 'Confirm landed and safe to disarm. NEVER disarm in flight.'
+                : mode === 'LAND' ? 'Confirm a clear landing area below the aircraft. This may interrupt AUTO.'
+                : mode === 'STABILIZE' || mode === 'ALT_HOLD' ? 'This may interrupt AUTO. Confirm the RC pilot is ready to take control.'
+                : 'This may interrupt AUTO. Confirm position hold is appropriate and the RC pilot is ready.';
+            if (!confirm('Drone ' + n + ' — ' + label + '\n\n' + warning)) return;
+            // Recheck after the operator confirmation dialog closes.
+            if (!flightControlFresh(n) || c.busy || c.remoteBusy) return;
+            c.busy = true;
+            const result = $('d' + n + '-control-result');
+            result.textContent = 'Sending ' + label + ' to Drone ' + n + '…';
+            updateFlightButtons();
+            const path = action === 'mode' ? '/api/drone' + n + '/mode'
+                : (n === 1 ? '/api/' : '/api/drone2/') + action;
+            try {
+                const d = await api(path, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({operator_confirmed: true, ...(action === 'mode' ? {mode} : {})})
+                });
+                result.textContent = d.message || 'Command confirmed. Check live telemetry.';
+                toast(result.textContent);
+            } catch (err) {
+                result.textContent = 'Not confirmed: ' + err.message + ' — check aircraft state.';
+                toast(result.textContent, 'error');
+            } finally {
+                c.busy = false;
+                c.cutoff = performance.now();
+                c.freshUntil = 0;
+                updateFlightButtons();
+            }
+        }
+
+        for (const n of [1, 2]) {
+            const prefix = n === 1 ? '' : 'd2-';
+            $(prefix + 'arm-btn').addEventListener('click', () => sendFlightControl(n, 'arm'));
+            $(prefix + 'disarm-btn').addEventListener('click', () => sendFlightControl(n, 'disarm'));
+        }
+        document.querySelectorAll('[data-flight-drone]').forEach(b => b.addEventListener('click', () =>
+            sendFlightControl(Number(b.dataset.flightDrone), 'mode', b.dataset.flightMode)));
+        setInterval(updateFlightButtons, 500);
+
         // distance-tool state (declared here because poll() starts before the map code runs)
         let lastTel = {}, lastTargets = {}, gcsCoords = null, gcsMode = 'browser', clickMode = 'point', selectedPoint = null;
 
@@ -1354,38 +1504,6 @@
         $('ping-btn').addEventListener('click', async () => {
             try { const d = await api('/api/ping', { method: 'POST' }); toast(d.message); } 
             catch (err) { toast(err.message, 'error'); }
-        });
-
-        $('arm-btn').addEventListener('click', async () => {
-            if (!confirm('Arm the Pixhawk now? Confirm the aircraft is secured, propellers are removed for bench testing, and the area is safe.')) return;
-            const b = $('arm-btn');
-            b.disabled = true;
-            toast('Sending ARM command to Pixhawk…');
-            try {
-                const d = await api('/api/arm', { method: 'POST' });
-                toast(d.message);
-                $('armed').textContent = d.data?.armed ? 'ARMED' : 'Check telemetry';
-            } catch (err) {
-                toast(err.message, 'error');
-            } finally {
-                b.disabled = false;
-            }
-        });
-
-        $('disarm-btn').addEventListener('click', async () => {
-            if (!confirm('Request NORMAL DISARM? Only do this after landing or during secured bench testing. Do not disarm in flight; this button does not use force-disarm.')) return;
-            const b = $('disarm-btn');
-            b.disabled = true;
-            toast('Sending DISARM command to Pixhawk…');
-            try {
-                const d = await api('/api/disarm', { method: 'POST' });
-                toast(d.message);
-                $('armed').textContent = d.data?.armed === false ? 'DISARMED' : 'Check telemetry';
-            } catch (err) {
-                toast(err.message, 'error');
-            } finally {
-                b.disabled = false;
-            }
         });
 
         $('execute-btn').addEventListener('click', async () => {
@@ -1490,13 +1608,11 @@
                 showNum('d2-lon', t2.lon, 6);
                 showNum('d2-alt', t2.alt, 1);
                 $('d2-mode').textContent = t2.mode || '—';
-                d2ArmState = (t2.armed === true || t2.armed === 'ARMED') ? 'ARMED'
-                    : (t2.armed === false || t2.armed === 'DISARMED') ? 'DISARMED' : 'UNKNOWN';
-                $('d2-armed').textContent = d2ArmState === 'UNKNOWN' ? '—' : d2ArmState;
-                const d2TelemetryAge = Date.now() / 1000 - Number(t2.last_update);
-                d2ControlFresh = !!(d2.port_open && d2.link_age != null && d2.link_age < 6 &&
-                    t2.last_update && d2TelemetryAge < 6);
-                updateDrone2FlightButtons();
+                $('d2-armed').textContent = (t2.armed === true || t2.armed === 'ARMED') ? 'ARMED'
+                    : (t2.armed === false || t2.armed === 'DISARMED') ? 'DISARMED' : '—';
+                syncFlightControl(1, d, t, rescueMapRequestStarted);
+                syncFlightControl(2, d2, t2, rescueMapRequestStarted);
+                updateFlightButtons();
                 $('d2-status').textContent = t2.status || (t2.connected ? 'Connected' : 'Waiting…');
                 const d2Configured = d2.radio_configured ?? !!d2.radio_port;
                 const d2Open = !!(d2.radio_running && (d2.port_open ?? true));
@@ -1530,9 +1646,9 @@
 
                 if (typeof updateDistances === 'function') updateDistances();
             } catch (err) {
-                d2ControlFresh = false;
+                flightControls[1].freshUntil = flightControls[2].freshUntil = 0;
                 if (window.rescueMaps) window.rescueMaps.statusUnavailable();
-                updateDrone2FlightButtons();
+                updateFlightButtons();
                 $('radio-status').textContent = 'Website backend unavailable';
                 $('radio-dot').className = 'dot bad';
             }
@@ -2036,35 +2152,6 @@ $('d2-start-btn').addEventListener('click', async () => {
         b.disabled = !d2Uploaded;
     }
 });
-
-async function drone2ArmDisarm(action) {
-    const expected = action === 'arm' ? 'DISARMED' : 'ARMED';
-    if (d2ControlBusy || !d2ControlFresh || d2ArmState !== expected) return;
-    const message = action === 'arm'
-        ? 'Confirm Drone 2 is on the ground, the area is clear and it is safe to ARM.'
-        : 'Confirm Drone 2 has landed and it is safe to DISARM. Never disarm in flight.';
-    if (!confirm(message)) return;
-    d2ControlBusy = true;
-    updateDrone2FlightButtons();
-    try {
-        const d = await api('/api/drone2/' + action, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({operator_confirmed: true})
-        });
-        toast(d.message || 'Drone 2 command acknowledged.');
-    } catch (err) {
-        toast(err.message, 'error');
-    } finally {
-        d2ControlBusy = false;
-        d2ArmState = 'UNKNOWN';
-        updateDrone2FlightButtons();
-    }
-}
-
-if ($('d2-arm-btn')) $('d2-arm-btn').addEventListener('click', () => drone2ArmDisarm('arm'));
-if ($('d2-disarm-btn')) $('d2-disarm-btn').addEventListener('click', () => drone2ArmDisarm('disarm'));
-updateDrone2FlightButtons();
 
 updateDrone2Buttons();
 

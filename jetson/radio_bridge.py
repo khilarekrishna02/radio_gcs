@@ -234,6 +234,13 @@ class RadioBridge:
                 raise PermissionError("Operator confirmation is required")
             result = self.pixhawk.disarm_vehicle()
             return result, "Pixhawk disarmed and heartbeat state confirmed"
+        if kind == "MODE_REQUEST":
+            if p.get("operator_confirmed") is not True:
+                raise PermissionError("Operator confirmation is required")
+            mode = p.get("mode")
+            result = self.pixhawk.set_mode(mode)
+            return result, f"Pixhawk confirmed {mode} mode"
+
         if kind == "START_REQUEST":
             if p.get("operator_confirmed") is not True:
                 raise PermissionError("Operator confirmation is required")
@@ -282,6 +289,7 @@ class RadioBridge:
                     "yaw": round(t["yaw"], 4) if isinstance(t.get("yaw"), (int, float)) else 0.0,
                     "satellites_visible": t.get("satellites_visible"),
                     "gps_fix": t.get("gps_fix"),
+                    "pixhawk_heartbeat_age": self.pixhawk.heartbeat_age(),
                 }
                 vision = self.vision_thread
                 if vision is not None:

@@ -6,6 +6,7 @@ import sys
 import time
 import tempfile
 import threading
+from functools import wraps
 from flask import Flask, jsonify, render_template, request, send_file
 import config
 try:
@@ -135,6 +136,38 @@ def get_drone2_home(data):
 # Key is "failure", not "error": the page's api() helper treats any "error" key as a failed request.
 execute_state = {"running": False, "step": "idle", "failure": None, "done": False}
 execute_lock = threading.Lock()
+
+
+# Independent locks prevent flight controls from overlapping a mission-start,
+# upload or transfer on the same drone. The other drone remains independent.
+flight_command_locks = {"drone1": threading.Lock(), "drone2": threading.Lock()}
+
+
+def flight_command_guard(drone_name):
+    def decorate(fn):
+        @wraps(fn)
+        def guarded(*args, **kwargs):
+            lock = flight_command_locks[drone_name]
+            if not lock.acquire(blocking=False):
+                return jsonify({"error": f"{drone_name}: another command is in progress"}), 409
+            try:
+                if drone_name == "drone1" and execute_state["running"]:
+                    return jsonify({"error": "Drone 1 mission start sequence is in progress"}), 409
+                return fn(*args, **kwargs)
+            finally:
+                lock.release()
+        return guarded
+    return decorate
+
+
+def flight_control_fresh(radio):
+    t = radio.telemetry or {}
+    stamp = t.get("last_update")
+    age = t.get("pixhawk_heartbeat_age")
+    if not radio.port_open or not isinstance(stamp, (int, float)) or not isinstance(age, (int, float)):
+        return False
+    elapsed = time.time() - stamp
+    return 0 <= elapsed < 5 and 0 <= age and age + elapsed < 5
 
 
 def _resolve_port_id(port):
@@ -300,6 +333,7 @@ def _drone_status_payload(radio, drone_name, extra=None):
     last_rx = radio.last_rx
     data = {
         "radio_configured": bool(radio.port),
+        "control_busy": flight_command_locks[drone_name].locked() or (drone_name == "drone1" and execute_state["running"]),
         "radio_running": radio.running,
         "radio_port": radio.port,
         "radio_error": bridge_errors[drone_name],
@@ -465,6 +499,7 @@ def download_waypoints():
 
 
 @app.post("/api/send-mission")
+@flight_command_guard("drone1")
 def send_mission():
     global mission_meta
     if not mission_path or not os.path.isfile(mission_path):
@@ -479,6 +514,7 @@ def send_mission():
 
 
 @app.post("/api/upload-mission")
+@flight_command_guard("drone1")
 def upload_mission():
     global mission_meta
     if not mission_meta or not mission_meta.get("sent_to_pi"):
@@ -494,6 +530,7 @@ def upload_mission():
 
 
 @app.post("/api/start-mission")
+@flight_command_guard("drone1")
 def start_mission():
     if not mission_meta or not mission_meta.get("uploaded"):
         return jsonify({"error": "Mission must be uploaded and acknowledged before starting."}), 400
@@ -506,8 +543,11 @@ def start_mission():
 
 
 @app.post("/api/arm")
+@flight_command_guard("drone1")
 def arm():
     """Arm the Pixhawk without starting or changing the current mission."""
+    if not flight_control_fresh(bridge):
+        return jsonify({"error": "Radio or Pixhawk heartbeat is stale"}), 409
     try:
         ensure_radio(bridge, "drone1")
         result = bridge.request("ARM_REQUEST", {"operator_confirmed": True}, timeout=15)
@@ -520,8 +560,11 @@ def arm():
 
 
 @app.post("/api/disarm")
+@flight_command_guard("drone1")
 def disarm():
     """Request normal Pixhawk disarming and wait for state confirmation."""
+    if not flight_control_fresh(bridge):
+        return jsonify({"error": "Radio or Pixhawk heartbeat is stale"}), 409
     try:
         ensure_radio(bridge, "drone1")
         result = bridge.request("DISARM_REQUEST", {"operator_confirmed": True}, timeout=15)
@@ -534,11 +577,13 @@ def disarm():
 
 
 @app.post("/api/drone2/arm")
+@flight_command_guard("drone2")
 def arm_drone2():
     return _drone2_arm_disarm("ARM_REQUEST")
 
 
 @app.post("/api/drone2/disarm")
+@flight_command_guard("drone2")
 def disarm_drone2():
     return _drone2_arm_disarm("DISARM_REQUEST")
 
@@ -548,6 +593,8 @@ def _drone2_arm_disarm(command):
     if not isinstance(data, dict) or data.get("operator_confirmed") is not True:
         return jsonify({"error": "Operator confirmation is required"}), 400
 
+    if not flight_control_fresh(drone2_bridge):
+        return jsonify({"error": "Radio or Pixhawk heartbeat is stale"}), 409
     try:
         ensure_radio(drone2_bridge, "drone2")
         result = drone2_bridge.request(command, {"operator_confirmed": True}, timeout=15, attempts=1)
@@ -555,6 +602,38 @@ def _drone2_arm_disarm(command):
                         "data": result.get("data", {})})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
+
+
+def _change_drone_mode(radio, drone_name):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("operator_confirmed") is not True:
+        return jsonify({"error": "Operator confirmation is required"}), 400
+    mode = body.get("mode")
+    if mode not in ("STABILIZE", "ALT_HOLD", "LOITER", "LAND"):
+        return jsonify({"error": "Unsupported flight mode"}), 400
+    if not flight_control_fresh(radio):
+        return jsonify({"error": "Radio or Pixhawk heartbeat is stale; check the connection"}), 409
+    try:
+        result = radio.request("MODE_REQUEST", {"mode": mode, "operator_confirmed": True},
+                               timeout=15, attempts=1)
+        data = result.get("data", {})
+        if data.get("confirmed") is not True or data.get("mode") != mode:
+            raise RuntimeError("Mode confirmation missing; check actual flight mode")
+        return jsonify({"ok": True, "message": result.get("message", f"{mode} confirmed"), "data": data})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.post("/api/drone1/mode")
+@flight_command_guard("drone1")
+def mode_drone1():
+    return _change_drone_mode(bridge, "drone1")
+
+
+@app.post("/api/drone2/mode")
+@flight_command_guard("drone2")
+def mode_drone2():
+    return _change_drone_mode(drone2_bridge, "drone2")
 
 
 @app.post("/api/ping")
@@ -890,6 +969,7 @@ def download_drone2_mission():
     )
 
 @app.route("/api/drone2/send-mission", methods=["POST"])
+@flight_command_guard("drone2")
 def send_drone2_mission():
     if not drone2_mission_path or not os.path.exists(drone2_mission_path):
         return jsonify({"error": "No Drone 2 mission generated"}), 404
@@ -916,6 +996,7 @@ def send_drone2_mission():
         }), 500
 
 @app.route("/api/drone2/upload-mission", methods=["POST"])
+@flight_command_guard("drone2")
 def upload_drone2_mission():
     if not drone2_mission_path or not os.path.exists(drone2_mission_path):
         return jsonify({"error": "No generated mission found"}), 404
@@ -951,6 +1032,7 @@ def upload_drone2_mission():
         }), 500
 
 @app.route("/api/drone2/start-mission", methods=["POST"])
+@flight_command_guard("drone2")
 def start_drone2_mission():
     if not drone2_mission_meta:
         return jsonify({"error": "No mission generated"}), 400
@@ -1033,6 +1115,7 @@ def _execute_worker(path):
 
 
 @app.post("/api/execute-mission")
+@flight_command_guard("drone1")
 def execute_mission():
     body = request.get_json(silent=True) or {}
     if body.get("confirmed") is not True:

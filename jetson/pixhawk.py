@@ -17,6 +17,8 @@ class PixhawkController:
         self.lock = threading.RLock()
         self.connected = False
         self.last_error = None
+        self._heartbeat_at = None
+        self._heartbeat_source = None
         self.telemetry = {"lat": None, "lon": None, "alt": None, "mode": None,
                           "status": "Waiting for Pixhawk", "groundspeed": None,
                           "lidar_reading": None, "armed": "UNKNOWN",
@@ -59,6 +61,8 @@ class PixhawkController:
             except Exception:
                 pass
             self.connected = True
+            self._heartbeat_source = (hb.get_srcSystem(), hb.get_srcComponent())
+            self._record_heartbeat(hb)
             self.telemetry["mode"] = getattr(conn, "flightmode", "UNKNOWN")
             self.telemetry["status"] = f"Pixhawk connected on {port}"
             # Request targeted high-speed streams instead of a flat 4Hz all-stream
@@ -92,13 +96,13 @@ class PixhawkController:
                         continue
                     kind = msg.get_type()
                     now = time.time()
-                    if kind == "GLOBAL_POSITION_INT":
+                    if kind == "HEARTBEAT":
+                        self._record_heartbeat(msg)
+                    elif kind == "GLOBAL_POSITION_INT":
                         self.telemetry["lat"] = msg.lat / 1e7
                         self.telemetry["lon"] = msg.lon / 1e7
                         self.telemetry["alt"] = msg.relative_alt / 1000.0
-                        self.telemetry["mode"] = getattr(self.master, "flightmode", "UNKNOWN")
                         self.telemetry["gps_time"] = time.time()
-                        self.telemetry["armed"] = "ARMED" if self.master.motors_armed() else "DISARMED"
                         self._push(self._gps_buf, {"t": now, "lat": msg.lat / 1e7, "lon": msg.lon / 1e7,
                                                    "alt": msg.relative_alt / 1000.0})
 
@@ -292,6 +296,57 @@ class PixhawkController:
                 "takeoff_present": 22 in commands,
             }
 
+    def _record_heartbeat(self, msg):
+        """Track only the autopilot heartbeat learned when connecting."""
+        if (msg.get_srcSystem(), msg.get_srcComponent()) != self._heartbeat_source:
+            return False
+        self.telemetry["mode"] = mavutil.mode_string_v10(msg)
+        self.telemetry["armed"] = (
+            "ARMED" if msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+            else "DISARMED"
+        )
+        self._heartbeat_at = time.monotonic()
+        return True
+
+    def heartbeat_age(self):
+        """Seconds since the last verified flight-controller heartbeat."""
+        if not self.connected or self.master is None or self._heartbeat_at is None:
+            return None
+        return round(max(0.0, time.monotonic() - self._heartbeat_at), 2)
+
+    def set_mode(self, mode):
+        """Last year's SET_MODE method, with fresh autopilot confirmation."""
+        if mode not in ("STABILIZE", "ALT_HOLD", "LOITER", "LAND"):
+            raise ValueError("Unsupported flight mode")
+        with self.lock:
+            age = self.heartbeat_age()
+            if age is None or age >= 5:
+                raise RuntimeError("Pixhawk heartbeat unavailable or stale")
+            master = self.master
+            modes = master.mode_mapping() or {}
+            if mode not in modes:
+                raise ValueError(f"Pixhawk does not support {mode}")
+            mode_id = modes[mode]
+            # Same MAVLink operation as last year's tested GCS.
+            master.mav.set_mode_send(
+                self._heartbeat_source[0],
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+                mode_id,
+            )
+            # Keep the existing mission _wait_mode() untouched. A new mode
+            # command must be confirmed by a newly received matching heartbeat.
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                msg = master.recv_match(type="HEARTBEAT", blocking=True,
+                                        timeout=min(1, max(0, deadline - time.monotonic())))
+                if msg is None or not self._record_heartbeat(msg):
+                    continue
+                if (msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+                        and msg.custom_mode == mode_id):
+                    self.telemetry["mode"] = mode
+                    return {"mode": mode, "confirmed": True}
+            raise TimeoutError(f"Pixhawk did not confirm {mode}; check actual mode and RC control")
+
     def _wait_mode(self, expected, timeout=8):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -456,7 +511,7 @@ class PixhawkController:
         rates = [
             (33, 10),  # GLOBAL_POSITION_INT at 10Hz (0.1s)
             (30, 20),  # ATTITUDE at 20Hz (0.05s)
-            (132, 10)  # DISTANCE_SENSOR at 10Hz (0.1s)
+            (132, 10),  # DISTANCE_SENSOR at 10Hz (0.1s)
             (24, 1),    # GPS_RAW_INT
         ]
         for msg_id, hz in rates:
