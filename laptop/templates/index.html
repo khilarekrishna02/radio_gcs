@@ -951,6 +951,7 @@
                                 <div class="metric"><div class="label">ARM STATE</div><div class="value" id="armed">—</div></div>
                                 <div class="metric"><div class="label">LIDAR</div><div class="value"><span id="lidar_reading">—</span> <span class="unit">cm / driver units</span></div></div>
                                 <div class="metric"><div class="label">PIXHAWK STATUS</div><div class="value" id="status" style="font-size:13px">Waiting…</div></div>
+                                <div class="metric"><div class="label">GPS SATELLITES</div><div class="value" id="satellites">—</div></div>
                             </div>
                             
                             <div class="statusline">
@@ -1082,6 +1083,7 @@
                                 <div class="metric"><div class="label">FLIGHT MODE</div><div class="value" id="d2-mode">—</div></div>
                                 <div class="metric"><div class="label">ARM STATE</div><div class="value" id="d2-armed">—</div></div>
                                 <div class="metric"><div class="label">PIXHAWK STATUS</div><div class="value" id="d2-status" style="font-size:13px">Waiting…</div></div>
+                                <div class="metric"><div class="label">GPS SATELLITES</div><div class="value" id="d2-satellites">—</div></div>
                             </div>
                             <div class="statusline">
                                 <span class="dot" id="d2-radio-dot"></span>
@@ -1413,6 +1415,8 @@
                 showNum('alt', t.alt, 1);
                 showNum('groundspeed', t.groundspeed, 1);
                 showNum('lidar_reading', t.lidar_reading, 0);
+                showNum('satellites', t.satellites_visible, 0);
+                showNum('d2-satellites', t2.satellites_visible, 0);
                 
                 $('mode').textContent = t.mode || '—';
                 $('armed').textContent = t.armed || '—';

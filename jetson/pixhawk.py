@@ -20,7 +20,9 @@ class PixhawkController:
         self.telemetry = {"lat": None, "lon": None, "alt": None, "mode": None,
                           "status": "Waiting for Pixhawk", "groundspeed": None,
                           "lidar_reading": None, "armed": "UNKNOWN",
-                          "roll": 0.0, "pitch": 0.0, "yaw": 0.0}
+                          "roll": 0.0, "pitch": 0.0, "yaw": 0.0,
+                          "satellites_visible": None,
+                          "gps_fix": None,}
         self.uploaded = False
         self.mission_item_count = 0
         # Short timestamped history so vision can look samples up at the FRAME time.
@@ -99,6 +101,15 @@ class PixhawkController:
                         self.telemetry["armed"] = "ARMED" if self.master.motors_armed() else "DISARMED"
                         self._push(self._gps_buf, {"t": now, "lat": msg.lat / 1e7, "lon": msg.lon / 1e7,
                                                    "alt": msg.relative_alt / 1000.0})
+
+                    elif kind == "GPS_RAW_INT":
+                        self.telemetry["satellites_visible"] = (
+                            msg.satellites_visible
+                            if msg.satellites_visible != 255
+                            else None
+                        )
+                        self.telemetry["gps_fix"] = msg.fix_type
+
                     elif kind == "ATTITUDE":
                         self.telemetry["roll"] = msg.roll
                         self.telemetry["pitch"] = msg.pitch
@@ -446,6 +457,7 @@ class PixhawkController:
             (33, 10),  # GLOBAL_POSITION_INT at 10Hz (0.1s)
             (30, 20),  # ATTITUDE at 20Hz (0.05s)
             (132, 10)  # DISTANCE_SENSOR at 10Hz (0.1s)
+            (24, 1),    # GPS_RAW_INT
         ]
         for msg_id, hz in rates:
             try:

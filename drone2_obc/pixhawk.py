@@ -26,7 +26,10 @@ class PixhawkController:
                           "armed": "UNKNOWN",
                           "roll": 0.0, 
                           "pitch": 0.0, 
-                          "yaw": 0.0}
+                          "yaw": 0.0,
+                          "satellites_visible": None,
+                          "gps_fix": None
+                          }
         self.uploaded = False
         self.mission_item_count = 0
 
@@ -98,6 +101,15 @@ class PixhawkController:
                         self.telemetry["alt"] = msg.relative_alt / 1000.0
                         self.telemetry["mode"] = getattr(self.master, "flightmode", "UNKNOWN")
                         self.telemetry["armed"] = "ARMED" if self.master.motors_armed() else "DISARMED"
+
+                    elif kind == "GPS_RAW_INT":
+                        self.telemetry["satellites_visible"] = (
+                            msg.satellites_visible
+                            if msg.satellites_visible != 255
+                            else None
+                        )
+                        self.telemetry["gps_fix"] = msg.fix_type
+                    
                     elif kind == "ATTITUDE":
                         self.telemetry["roll"] = msg.roll
                         self.telemetry["pitch"] = msg.pitch

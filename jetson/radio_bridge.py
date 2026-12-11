@@ -280,6 +280,8 @@ class RadioBridge:
                     "roll": round(t["roll"], 4) if isinstance(t.get("roll"), (int, float)) else 0.0,
                     "pitch": round(t["pitch"], 4) if isinstance(t.get("pitch"), (int, float)) else 0.0,
                     "yaw": round(t["yaw"], 4) if isinstance(t.get("yaw"), (int, float)) else 0.0,
+                    "satellites_visible": t.get("satellites_visible"),
+                    "gps_fix": t.get("gps_fix"),
                 }
                 vision = self.vision_thread
                 if vision is not None:
