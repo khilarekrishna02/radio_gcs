@@ -855,6 +855,20 @@
                                 <span id="vision-csv-status">Drone 1 CSV (for Drone 2): waiting for confirmed targets…</span>
                             </div>
 
+                            <!-- Live detection map: independent of the original planning/tracking map. -->
+                            <div style="margin-top:18px; padding-top:16px; border-top:1px solid var(--line);">
+                                <div class="section-head">
+                                    <div>
+                                        <h3 style="margin:0 0 4px;">Live Survivor Detection Map</h3>
+                                        <div class="muted">Geotagged survivors received from Drone 1. Click a marker for its ID and coordinates.</div>
+                                    </div>
+                                    <button type="button" class="btn" id="vision-map-fit">Fit Map</button>
+                                </div>
+                                <div id="vision-detection-map" style="height:420px; border-radius:12px; background:var(--surface); border:1px solid var(--surface-border); z-index:1;"></div>
+                                <div class="statusline"><span id="vision-map-summary">Waiting for detections…</span></div>
+                                <div class="muted" style="margin-top:8px;">Red: detected survivor · Blue: Drone 1 position</div>
+                            </div>
+
                             <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line);">
                                 <div class="section-head" style="margin-bottom: 10px;">
                                     <div>
@@ -981,6 +995,10 @@
                             <span class="nav-num">02</span>
                             <span>Mission Execution</span>
                         </button>
+                        <button type="button" class="nav-item" data-d2-section="sec-d2-map">
+                            <span class="nav-num">03</span>
+                            <span>Mission Map</span>
+                        </button>
                     </aside>
 
                     <!-- CENTER STAGE FOR DRONE 2 -->
@@ -1063,6 +1081,25 @@
                                 <button class="btn green" id="d2-arm-btn" disabled>ARM</button>
                                 <button class="btn warn" id="d2-disarm-btn" disabled>DISARM</button>
                             </div>
+                        </section>
+
+                        <!-- DRONE 2 SECTION 03: RESCUE MISSION MAP -->
+                        <section class="panel sub-section" id="sec-d2-map">
+                            <div class="section-head">
+                                <div>
+                                    <h2>03 / Rescue Mission Map</h2>
+                                    <div class="muted">Live detections and the last generated rescue mission, shown separately.</div>
+                                </div>
+                                <button type="button" class="btn" id="d2-map-fit">Fit Map</button>
+                            </div>
+                            <div id="drone2-map" style="height:420px; border-radius:12px; background:var(--surface); border:1px solid var(--surface-border); z-index:1;"></div>
+                            <div class="statusline"><span id="d2-map-target-summary">Waiting for detections…</span></div>
+                            <div class="statusline"><span id="d2-map-mission-summary">No Drone 2 mission generated.</span></div>
+                            <div class="muted" style="margin-top:8px; line-height:1.6;">
+                                Red dots: live detections · Red numbers: planned visit order · Green H: planned home · Blue D2: aircraft position<br>
+                                Blue line: planned outbound route · Dashed amber: planned return leg (actual RTL uses Pixhawk home and settings).
+                            </div>
+                            <div class="muted" style="margin-top:8px;">Preview only. Live detections do not modify a generated mission. Verify the actual uploaded mission, flight area, home and RTL settings separately.</div>
                         </section>
                     </div>
 
@@ -1403,10 +1440,12 @@
 
         async function poll() {
             try {
+                const rescueMapRequestStarted = performance.now();
                 const d = await api('/api/status');
                 const t = d.telemetry || {};
                 const d2 = d.drone2 || {};
                 const t2 = d2.telemetry || {};
+                if (window.rescueMaps) window.rescueMaps.status(d, t, d2, t2, rescueMapRequestStarted);
                 lastTel = t;
                 const age = t.last_update ? Math.max(0, Math.round(Date.now() / 1000 - t.last_update)) : null;
                 
@@ -1492,6 +1531,7 @@
                 if (typeof updateDistances === 'function') updateDistances();
             } catch (err) {
                 d2ControlFresh = false;
+                if (window.rescueMaps) window.rescueMaps.statusUnavailable();
                 updateDrone2FlightButtons();
                 $('radio-status').textContent = 'Website backend unavailable';
                 $('radio-dot').className = 'dot bad';
@@ -1652,6 +1692,7 @@
         async function pollTargets() {
             try {
                 const d = await api('/api/targets');
+                if (window.rescueMaps) window.rescueMaps.targets(d);
                 for (const [pid, coords] of Object.entries(d)) {
                     if (!targetMarkers[pid]) {
                         targetMarkers[pid] = L.marker([coords.lat, coords.lon], {icon: L.divIcon(pinOpts('🚨'))}).addTo(map);
@@ -1661,7 +1702,9 @@
                 }
                 lastTargets = d;
                 renderTargetList();
-            } catch (e) {}
+            } catch (e) {
+                if (window.rescueMaps) window.rescueMaps.targetsUnavailable();
+            }
             setTimeout(pollTargets, 1500);
         }
         pollTargets();
@@ -1928,6 +1971,7 @@ $('optimize-btn').addEventListener('click', async () => {
             d = await response.json();
         }
         if (!response.ok || d.error) throw new Error(d.error || d.message || 'Optimization failed');
+        if (window.rescueMaps) window.rescueMaps.generated(d.metadata);
         d2Generated = true;
         d2Sent = false;
         d2Uploaded = false;
@@ -2247,6 +2291,258 @@ updateDrone2Buttons();
         }
     });
 })();
+</script>
+<script>
+// ================= ADDITIONAL RESCUE MAPS (DISPLAY ONLY) =================
+(function initRescueMaps() {
+    'use strict';
+    const el = id => document.getElementById(id);
+    const state = {
+        targets: {}, targetsKnown: false, targetsFresh: false,
+        positions: {d1: null, d2: null}, statusFresh: false,
+        mission: null, missionKey: '', statusCutoff: -Infinity
+    };
+    const views = [
+        {id: 'vision-detection-map', aircraft: 'd1', fitId: 'vision-map-fit', map: null, needsFit: true},
+        {id: 'drone2-map', aircraft: 'd2', fitId: 'd2-map-fit', map: null, needsFit: true, missionKey: null}
+    ];
+
+    // Only accept finite, in-range coordinates; never plot the usual no-GPS (0,0) sentinel.
+    function point(p) {
+        if (!p || typeof p.lat !== 'number' || typeof p.lon !== 'number' ||
+            !Number.isFinite(p.lat) || !Number.isFinite(p.lon) ||
+            Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180 ||
+            (p.lat === 0 && p.lon === 0)) return null;
+        return [p.lat, p.lon];
+    }
+    function aircraftPosition(link, telemetry) {
+        const age = Date.now() / 1000 - Number(telemetry.last_update);
+        const online = (link.port_open ?? link.radio_running) &&
+            typeof link.link_age === 'number' && link.link_age < 6 &&
+            telemetry.last_update && age >= -2 && age < 6;
+        if (!online || (telemetry.gps_fix != null && Number(telemetry.gps_fix) < 2)) return null;
+        return point(telemetry);
+    }
+    function popup(title, location, details) {
+        const content = document.createElement('div');
+        const heading = document.createElement('strong');
+        heading.textContent = title;
+        content.appendChild(heading);
+        const coords = document.createElement('div');
+        coords.textContent = `${location[0].toFixed(6)}, ${location[1].toFixed(6)}`;
+        content.appendChild(coords);
+        if (details) {
+            const extra = document.createElement('div');
+            extra.textContent = details;
+            content.appendChild(extra);
+        }
+        return content;
+    }
+    // Labels are internally generated (H, D1, D2 or a numeric waypoint index).
+    function icon(label, color, size = 28) {
+        return L.divIcon({className: '', iconSize: [size, size], iconAnchor: [size/2, size/2],
+            html: `<div style="width:${size}px;height:${size}px;border:2px solid white;border-radius:50%;background:${color};color:white;font:bold 12px/1 sans-serif;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 5px #3338;">${label}</div>`});
+    }
+    function visible(view) {
+        return el(view.id).getBoundingClientRect().width > 0 && el(view.id).getBoundingClientRect().height > 0;
+    }
+    function initialize(view) {
+        if (view.map) return;
+        view.map = L.map(view.id).setView([18.5293, 73.8566], 17);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+        }).addTo(view.map);
+        view.detectionLayer = L.layerGroup().addTo(view.map);
+        view.routeLayer = L.layerGroup().addTo(view.map);
+        view.aircraftLayer = L.layerGroup().addTo(view.map);
+        view.markers = new Map();
+        view.aircraftMarker = null;
+    }
+    function renderTargets(view) {
+        const active = new Set();
+        for (const [pid, target] of Object.entries(state.targets)) {
+            const location = point(target);
+            if (!location) continue;
+            active.add(pid);
+            let marker = view.markers.get(pid);
+            if (!marker) {
+                marker = L.circleMarker(location, {
+                    radius: view.aircraft === 'd2' ? 6 : 9, color: '#fff',
+                    weight: 2, fillColor: '#dc2626', fillOpacity: 0.9
+                }).addTo(view.detectionLayer);
+                marker.bindPopup(popup('Detected person ' + pid, location));
+                view.markers.set(pid, marker);
+            } else {
+                const previous = marker.getLatLng();
+                if (previous.lat !== location[0] || previous.lng !== location[1]) {
+                    marker.setLatLng(location);
+                    marker.setPopupContent(popup('Detected person ' + pid, location));
+                }
+            }
+        }
+        for (const [pid, marker] of view.markers) {
+            if (!active.has(pid)) {
+                view.detectionLayer.removeLayer(marker);
+                view.markers.delete(pid);
+            }
+        }
+        // Fit the first batch of detections once, rather than resetting the operator's zoom each poll.
+        if (active.size && !view.firstTargets && !(view.aircraft === 'd2' && state.mission)) {
+            view.needsFit = true;
+        }
+        view.firstTargets = active.size > 0;
+    }
+    function renderAircraft(view) {
+        const location = state.positions[view.aircraft];
+        if (!location) {
+            view.aircraftLayer.clearLayers();
+            view.aircraftMarker = null;
+            return;
+        }
+        const name = view.aircraft === 'd1' ? 'Drone 1' : 'Drone 2';
+        if (!view.aircraftMarker) {
+            view.aircraftMarker = L.marker(location, {
+                icon: icon(view.aircraft.toUpperCase(), '#2563eb'), zIndexOffset: 500
+            }).addTo(view.aircraftLayer).bindPopup(popup(name, location, 'Latest reported position'));
+        } else {
+            const previous = view.aircraftMarker.getLatLng();
+            if (previous.lat !== location[0] || previous.lng !== location[1]) {
+                view.aircraftMarker.setLatLng(location);
+                view.aircraftMarker.setPopupContent(popup(name, location, 'Latest reported position'));
+            }
+        }
+    }
+    function renderMission(view) {
+        if (view.aircraft !== 'd2' || view.missionKey === state.missionKey) return;
+        view.routeLayer.clearLayers();
+        view.missionKey = state.missionKey;
+        const m = state.mission;
+        if (!m) return;
+        const home = point(m.home);
+        const waypoints = m.optimized_order.map(point);
+        // Never silently omit a bad waypoint and display a different route.
+        if (!home || !waypoints.length || waypoints.some(p => !p)) return;
+        L.polyline([home, ...waypoints], {color: '#2563eb', weight: 3, opacity: 0.9}).addTo(view.routeLayer);
+        L.polyline([waypoints[waypoints.length - 1], home], {
+            color: '#b7791f', weight: 3, dashArray: '8 6'
+        }).addTo(view.routeLayer);
+        L.marker(home, {icon: icon('H', '#16834b'), zIndexOffset: 100}).addTo(view.routeLayer)
+            .bindPopup(popup('Planned home', home, 'Source: ' + (m.home_source || 'unknown')));
+        waypoints.forEach((location, i) => {
+            L.marker(location, {icon: icon(String(i + 1), '#dc2626'), zIndexOffset: 200 + i})
+                .addTo(view.routeLayer).bindPopup(popup('Planned waypoint ' + (i + 1), location,
+                    `Altitude: ${m.altitude} m · Hold: ${m.hold_time} s`));
+        });
+        view.needsFit = true;
+    }
+    function fit(view) {
+        const locations = [];
+        if (view.aircraft === 'd2' && state.mission) {
+            const home = point(state.mission.home);
+            const route = state.mission.optimized_order.map(point);
+            if (home && route.length && route.every(Boolean)) locations.push(home, ...route);
+        }
+        // Include live detections and aircraft when fitting; they are not part of the mission path.
+        for (const target of Object.values(state.targets)) {
+            const location = point(target);
+            if (location) locations.push(location);
+        }
+        if (state.positions[view.aircraft]) locations.push(state.positions[view.aircraft]);
+        if (!locations.length) return;
+        view.map.fitBounds(L.latLngBounds(locations), {padding: [28, 28], maxZoom: 18, animate: false});
+        view.needsFit = false;
+    }
+    function render(view) {
+        if (!visible(view)) return;
+        initialize(view);
+        renderTargets(view);
+        renderMission(view);
+        renderAircraft(view);
+        if (view.needsFit) fit(view);
+    }
+    function renderSummaries() {
+        const count = Object.values(state.targets).filter(p => point(p)).length;
+        const targetLabel = !state.targetsKnown ? 'Waiting for detections…' :
+            `${count} geotagged survivor${count === 1 ? '' : 's'} · ${state.targetsFresh ? 'Latest target list' : 'Last known targets (refresh failed)'}`;
+        el('vision-map-summary').textContent = targetLabel + (state.positions.d1 ? ' · Drone 1 position available' : ' · Drone 1 position unavailable/stale');
+        el('d2-map-target-summary').textContent = targetLabel + (state.positions.d2 ? ' · Drone 2 position available' : ' · Drone 2 position unavailable/stale');
+        const m = state.mission;
+        let label = 'No Drone 2 mission generated.';
+        if (m) {
+            const valid = point(m.home) && m.optimized_order.length && m.optimized_order.every(p => point(p));
+            label = valid ? `Planned mission · ${m.optimized_order.length} stops · ${m.distance_m} m · ${m.altitude} m altitude · ${m.hold_time} s hold · Source: ${m.source === 'manual' ? 'Manual CSV' : 'Drone 1 CSV'}` :
+                'Mission coordinates invalid or incomplete — route not displayed.';
+        }
+        if (!state.statusFresh) label += ' · Backend status unavailable / not yet received';
+        el('d2-map-mission-summary').textContent = label;
+    }
+    function refresh() {
+        renderSummaries();
+        views.forEach(render);
+    }
+    function setMission(m) {
+        // Metadata is a snapshot; no live-target callback changes the stored route.
+        state.mission = m && Array.isArray(m.optimized_order) ? m : null;
+        state.missionKey = state.mission ? JSON.stringify([
+            m.generated_at, m.home, m.optimized_order, m.altitude, m.hold_time, m.source, m.distance_m, m.home_source
+        ]) : '';
+    }
+    // Keep any visualization failure isolated from mission controls and existing telemetry polling.
+    function safe(fn) {
+        return (...args) => {
+            try { fn(...args); } catch (err) { console.warn('Rescue map display:', err); }
+        };
+    }
+    window.rescueMaps = {
+        status: safe((d, t, d2, t2, requestStarted) => {
+            state.statusFresh = true;
+            state.positions.d1 = aircraftPosition(d.drone1 || d, t);
+            state.positions.d2 = aircraftPosition(d2, t2);
+            if (requestStarted >= state.statusCutoff && Object.prototype.hasOwnProperty.call(d2, 'mission')) {
+                state.statusCutoff = requestStarted;
+                setMission(d2.mission);
+            }
+            refresh();
+        }),
+        statusUnavailable: safe(() => {
+            state.statusFresh = false;
+            state.positions.d1 = state.positions.d2 = null;
+            refresh();
+        }),
+        targets: safe(data => {
+            state.targets = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+            state.targetsKnown = true;
+            state.targetsFresh = true;
+            refresh();
+        }),
+        targetsUnavailable: safe(() => { state.targetsFresh = false; refresh(); }),
+        generated: safe(m => {
+            state.statusCutoff = performance.now();
+            state.statusFresh = true;
+            setMission(m);
+            refresh();
+        })
+    };
+    const refreshVisible = safe(() => {
+        refresh();
+        for (const view of views) {
+            if (view.map && visible(view)) view.map.invalidateSize({pan: false});
+        }
+    });
+    // Existing tab navigation continues to own section visibility.
+    document.querySelectorAll('[data-drone-tab], [data-d1-section], [data-d2-section]').forEach(btn => {
+        btn.addEventListener('click', () => setTimeout(refreshVisible, 60));
+    });
+    views.forEach(view => el(view.fitId).addEventListener('click', safe(() => {
+        if (!visible(view)) return;
+        render(view);
+        view.map.invalidateSize({pan: false});
+        fit(view);
+    })));
+    window.addEventListener('resize', refreshVisible);
+    refreshVisible();
+})();
+
 </script>
 </body>
 </html>
