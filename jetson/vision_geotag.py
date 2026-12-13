@@ -23,8 +23,12 @@ from ultralytics import YOLO
 from annotate_video import annotate_session_video, open_video_writer
 
 # ================= USER CONFIG =================
-MODEL_PATH = r"bestest.pt"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(BASE_DIR)
+
+MODEL_PATH = os.path.join(ROOT_DIR, "models", "bestest.pt")
 OUTPUT_FOLDER = os.getenv("VISION_OUTPUT_DIR", os.path.expanduser("~/nidar_out"))
+
 CSV_OUT_BASE = "human_detections_geotagged"
 CONF_THRESHOLD = 0.50  # Enforced to prevent phantom waypoints
 
@@ -584,7 +588,8 @@ class Geotagger:
 
         df = pd.DataFrame(self.rows, columns=columns)
         csv_name = f"{CSV_OUT_BASE}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        df.to_csv(csv_name, index=False)
+        csv_path = os.path.join(BASE_DIR, csv_name)
+        df.to_csv(csv_path, index=False)
 
         print("[INFO] Computing final location per Track_ID...")
         try:
@@ -598,7 +603,10 @@ class Geotagger:
                          "Geo_Lon_Filtered": "Final_Lon"
                      })
             )
-            final_track_locations.to_csv("final_locations_per_track.csv", index=False)
+            final_track_locations.to_csv(
+                 os.path.join(BASE_DIR, "final_locations_per_track.csv"),
+                index=False
+            )
             print("[INFO] Final Track locations saved to final_locations_per_track.csv")
         except Exception as exc:
             print(f"[WARN] Could not compute final track locations: {exc}")

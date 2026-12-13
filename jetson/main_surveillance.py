@@ -9,6 +9,7 @@ import os
 # Force Python to read config and modules ONLY from the jetson subfolder
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(BASE_DIR, "jetson"))
+ROOT_DIR = os.path.dirname(BASE_DIR)
 
 TARGET_SEND_PERIOD_S = 1.0       # max rate of TARGET messages per person
 TARGET_REBROADCAST_S = 10.0      # re-send every confirmed target now and then (radio drops packets)
@@ -30,7 +31,7 @@ def surveillance_loop(pixhawk_controller, running_event, radio_link):
                 )
 
         vision = Geotagger(
-            model_path="/home/jetson-arsc/radio_gcs/models/bestest.pt",
+            model_path=os.path.join(ROOT_DIR, "models", "bestest.pt"),
             conf_threshold=0.50,
             on_annotation_done=_on_annotated,
         )
