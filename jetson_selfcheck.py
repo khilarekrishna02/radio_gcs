@@ -245,12 +245,12 @@ def check_model(path):
         if torch.cuda.is_available():
             model.to("cuda:0")
         frame = np.zeros((720, 1280, 3), np.uint8)
-        half = torch.cuda.is_available()
+        quantize = torch.cuda.is_available()
         for _ in range(3):
-            model.track(frame, persist=True, verbose=False, half=half, imgsz=640, conf=0.5)
+            model.track(frame, persist=True, verbose=False, quantize=half, imgsz=640, conf=0.5)
         n, t0 = 20, time.time()
         for _ in range(n):
-            model.track(frame, persist=True, verbose=False, half=half, imgsz=640, conf=0.5)
+            model.track(frame, persist=True, verbose=False, quantize=half, imgsz=640, conf=0.5)
         fps = n / (time.time() - t0)
         msg = f"{path}: {fps:.1f} inferences/s on {'GPU' if half else 'CPU'}"
         (ok if fps >= 8 else warn)(msg + ("" if fps >= 8 else "  (low - fly slower/higher or use a smaller model)"))
