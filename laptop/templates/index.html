@@ -190,7 +190,7 @@
         .theme-toggle:hover { filter: brightness(1.06); transform: translateY(-1px); }
 
         /* =========================================================
-           CHROME-STYLE BROWSER TABS (DRONE 1 / DRONE 2 / SIDE-BY-SIDE)
+           CHROME-STYLE BROWSER TABS (DRONE 1 / DRONE 2)
            ========================================================= */
         .browser-shell {
             border: 1px solid var(--line);
@@ -347,13 +347,6 @@
             max-height: calc(100vh - 32px);
             overflow-y: auto;
             min-width: 0;
-        }
-
-        .side-by-side-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 18px;
-            align-items: start;
         }
 
         /* =========================================================
@@ -600,9 +593,6 @@
                 position: static;
                 max-height: none;
             }
-            .side-by-side-grid {
-                grid-template-columns: 1fr;
-            }
         }
         @media (max-width: 520px) {
             .wrap { padding: 12px 10px 32px; }
@@ -645,10 +635,6 @@
                 <button type="button" class="chrome-tab" data-drone-tab="drone2" role="tab" aria-selected="false">
                     <span>🚑 Drone 2</span>
                     <span class="tab-pill" id="drone2-link-pill">RADIO LINK · CHECKING</span>
-                </button>
-                <button type="button" class="chrome-tab" data-drone-tab="side-by-side" role="tab" aria-selected="false">
-                    <span>📊 Side-by-Side</span>
-                    <span class="tab-pill" id="sbs-link-pill">0/2 LINKS</span>
                 </button>
             </nav>
 
@@ -1205,67 +1191,6 @@
                     </aside>
                 </div>
             </div>
-
-            <!-- =========================================================
-                 TAB 3: SIDE-BY-SIDE TELEMETRY VIEW
-                 ========================================================= -->
-            <div class="tab-pane" id="tab-side-by-side" role="tabpanel">
-                <div class="side-by-side-grid">
-                    <!-- LEFT COLUMN: DRONE 1 LIVE TELEMETRY -->
-                    <section class="panel" aria-label="Drone 1 Side-by-Side Telemetry">
-                        <div class="section-head">
-                            <div>
-                                <h2>🚁 Drone 1 Telemetry</h2>
-                                <div class="muted">Surveillance · Latest fields from Drone 1.</div>
-                            </div>
-                            <span class="pill" id="sbs-d1-telemetry-age">NO DATA</span>
-                        </div>
-                        <div class="telemetry">
-                            <div class="metric"><div class="label">LATITUDE</div><div class="value" id="sbs-d1-lat">—</div></div>
-                            <div class="metric"><div class="label">LONGITUDE</div><div class="value" id="sbs-d1-lon">—</div></div>
-                            <div class="metric"><div class="label">RELATIVE ALTITUDE</div><div class="value"><span id="sbs-d1-alt">—</span> <span class="unit">m</span></div></div>
-                            <div class="metric"><div class="label">GROUND SPEED</div><div class="value"><span id="sbs-d1-groundspeed">—</span> <span class="unit">m/s</span></div></div>
-                            <div class="metric"><div class="label">FLIGHT MODE</div><div class="value" id="sbs-d1-mode">—</div></div>
-                            <div class="metric"><div class="label">ARM STATE</div><div class="value" id="sbs-d1-armed">—</div></div>
-                            <div class="metric"><div class="label">LIDAR</div><div class="value"><span id="sbs-d1-lidar_reading">—</span> <span class="unit">cm / driver units</span></div></div>
-                            <div class="metric"><div class="label">PIXHAWK STATUS</div><div class="value" id="sbs-d1-status" style="font-size:13px">Waiting…</div></div>
-                            <div class="metric"><div class="label">GPS SATELLITES</div><div class="value" id="sbs-d1-satellites">—</div></div>
-                        </div>
-                        <div class="statusline">
-                            <span class="dot" id="sbs-d1-radio-dot"></span>
-                            <span id="sbs-d1-radio-status">Connecting to ground radio…</span>
-                            <button type="button" class="btn primary" id="sbs-d1-connect-inline-btn" style="margin-left:auto;padding:5px 10px;font-size:12px;display:none;">Connect</button>
-                        </div>
-                        <div class="log" id="sbs-d1-event-log">System events will appear here.</div>
-                    </section>
-
-                    <!-- RIGHT COLUMN: DRONE 2 LIVE TELEMETRY -->
-                    <section class="panel" aria-label="Drone 2 Side-by-Side Telemetry">
-                        <div class="section-head">
-                            <div>
-                                <h2>🚑 Drone 2 Telemetry</h2>
-                                <div class="muted">Delivery · Independent rescue link.</div>
-                            </div>
-                            <span class="pill" id="sbs-d2-telemetry-age">NO DATA</span>
-                        </div>
-                        <div class="telemetry">
-                            <div class="metric"><div class="label">LATITUDE</div><div class="value" id="sbs-d2-lat">—</div></div>
-                            <div class="metric"><div class="label">LONGITUDE</div><div class="value" id="sbs-d2-lon">—</div></div>
-                            <div class="metric"><div class="label">ALTITUDE</div><div class="value"><span id="sbs-d2-alt">—</span> <span class="unit">m</span></div></div>
-                            <div class="metric"><div class="label">FLIGHT MODE</div><div class="value" id="sbs-d2-mode">—</div></div>
-                            <div class="metric"><div class="label">ARM STATE</div><div class="value" id="sbs-d2-armed">—</div></div>
-                            <div class="metric"><div class="label">PIXHAWK STATUS</div><div class="value" id="sbs-d2-status" style="font-size:13px">Waiting…</div></div>
-                            <div class="metric"><div class="label">GPS SATELLITES</div><div class="value" id="sbs-d2-satellites">—</div></div>
-                        </div>
-                        <div class="statusline">
-                            <span class="dot" id="sbs-d2-radio-dot"></span>
-                            <span id="sbs-d2-radio-status">Waiting for Drone 2 radio…</span>
-                            <button type="button" class="btn primary" id="sbs-d2-connect-inline-btn" style="margin-left:auto;padding:5px 10px;font-size:12px;display:none;">Connect</button>
-                        </div>
-                        <div class="log" id="sbs-d2-event-log">System events will appear here.</div>
-                    </section>
-                </div>
-            </div>
         </div>
         
         <div class="footer">Radio protocol v1 · One serial-port owner per device · Telemetry may pause briefly during mission upload.</div>
@@ -1346,7 +1271,6 @@
                     });
                     document.getElementById('tab-drone1').classList.toggle('active', target === 'drone1');
                     document.getElementById('tab-drone2').classList.toggle('active', target === 'drone2');
-                    document.getElementById('tab-side-by-side').classList.toggle('active', target === 'side-by-side');
                     refreshMapIfVisible();
                 });
             });
@@ -1642,8 +1566,7 @@
                 if (window.rescueMaps) window.rescueMaps.status(d, t, d2, t2, rescueMapRequestStarted);
                 lastTel = t;
                 const age = t.last_update ? Math.max(0, Math.round(Date.now() / 1000 - t.last_update)) : null;
-                const age2 = t2.last_update ? Math.max(0, Math.round(Date.now() / 1000 - t2.last_update)) : null;
-
+                
                 showNum('lat', t.lat, 6);
                 showNum('lon', t.lon, 6);
                 showNum('alt', t.alt, 1);
@@ -1651,28 +1574,12 @@
                 showNum('lidar_reading', t.lidar_reading, 0);
                 showNum('satellites', t.satellites_visible, 0);
                 showNum('d2-satellites', t2.satellites_visible, 0);
-
-                showNum('sbs-d1-lat', t.lat, 6);
-                showNum('sbs-d1-lon', t.lon, 6);
-                showNum('sbs-d1-alt', t.alt, 1);
-                showNum('sbs-d1-groundspeed', t.groundspeed, 1);
-                showNum('sbs-d1-lidar_reading', t.lidar_reading, 0);
-                showNum('sbs-d1-satellites', t.satellites_visible, 0);
-                showNum('sbs-d2-satellites', t2.satellites_visible, 0);
-
-                const d1ModeText = t.mode || '—';
-                const d1ArmedText = t.armed || '—';
-                const d1StatusText = t.status || 'Waiting…';
-                const d1AgeText = age === null ? 'NO DATA' : age + 's AGO';
-                $('mode').textContent = d1ModeText;
-                $('armed').textContent = d1ArmedText;
-                $('status').textContent = d1StatusText;
-                $('telemetry-age').textContent = d1AgeText;
-                $('sbs-d1-mode').textContent = d1ModeText;
-                $('sbs-d1-armed').textContent = d1ArmedText;
-                $('sbs-d1-status').textContent = d1StatusText;
-                $('sbs-d1-telemetry-age').textContent = d1AgeText;
-
+                
+                $('mode').textContent = t.mode || '—';
+                $('armed').textContent = t.armed || '—';
+                $('status').textContent = t.status || 'Waiting…';
+                $('telemetry-age').textContent = age === null ? 'NO DATA' : age + 's AGO';
+                
                 const d1Configured = d.radio_configured ?? !!d.radio_port;
                 const portOpen = d.port_open ?? d.radio_running;
                 const droneAlive = d.link_age !== null && d.link_age !== undefined && d.link_age < 6;
@@ -1684,64 +1591,41 @@
                     : (droneAlive ? `Ground radio open · ${d.radio_port} · drone link alive`
                                   : `Ground radio open · ${d.radio_port} · waiting for drone…`);
                 $('radio-status').textContent = rMsg;
-                $('sbs-d1-radio-status').textContent = rMsg;
                 const d1DotClass = 'dot ' + (linkAlive ? 'ok' : 'bad');
                 $('radio-dot').className = d1DotClass;
-                $('sbs-d1-radio-dot').className = d1DotClass;
                 if ($('radio-dot-sub')) $('radio-dot-sub').className = d1DotClass;
                 $('link-pill').textContent = linkAlive
                     ? 'DRONE LINK · ALIVE'
                     : (portOpen ? 'RADIO OPEN · NO DRONE' : (d1Configured ? 'RADIO LINK · OFFLINE' : 'WAITING · CONNECT'));
                 $('d1-connect-inline-btn').style.display = portOpen ? 'none' : 'inline-block';
-                $('sbs-d1-connect-inline-btn').style.display = portOpen ? 'none' : 'inline-block';
                 updateButtons();
-
-                const d1LogText = (d.events || []).slice(-8).map(e => new Date(e.time * 1000).toLocaleTimeString() + '  ' + (e.message || 'event')).join('\n') || 'No events yet.';
-                $('event-log').textContent = d1LogText;
-                $('sbs-d1-event-log').textContent = d1LogText;
+                
+                $('event-log').textContent = (d.events || []).slice(-8).map(e => new Date(e.time * 1000).toLocaleTimeString() + '  ' + (e.message || 'event')).join('\n') || 'No events yet.';
                 if (t.vision && window.syncVisionUi) window.syncVisionUi(t.vision);
 
                 // Drone 2 telemetry is displayed independently from Drone 1.
                 showNum('d2-lat', t2.lat, 6);
                 showNum('d2-lon', t2.lon, 6);
                 showNum('d2-alt', t2.alt, 1);
-                showNum('sbs-d2-lat', t2.lat, 6);
-                showNum('sbs-d2-lon', t2.lon, 6);
-                showNum('sbs-d2-alt', t2.alt, 1);
-
-                const d2ModeText = t2.mode || '—';
-                const d2ArmedText = (t2.armed === true || t2.armed === 'ARMED') ? 'ARMED'
+                $('d2-mode').textContent = t2.mode || '—';
+                $('d2-armed').textContent = (t2.armed === true || t2.armed === 'ARMED') ? 'ARMED'
                     : (t2.armed === false || t2.armed === 'DISARMED') ? 'DISARMED' : '—';
-                $('d2-mode').textContent = d2ModeText;
-                $('d2-armed').textContent = d2ArmedText;
-                $('sbs-d2-mode').textContent = d2ModeText;
-                $('sbs-d2-armed').textContent = d2ArmedText;
-                $('sbs-d2-telemetry-age').textContent = age2 === null ? 'NO DATA' : age2 + 's AGO';
                 syncFlightControl(1, d, t, rescueMapRequestStarted);
                 syncFlightControl(2, d2, t2, rescueMapRequestStarted);
                 updateFlightButtons();
-                const d2StatusText = t2.status || (t2.connected ? 'Connected' : 'Waiting…');
-                $('d2-status').textContent = d2StatusText;
-                $('sbs-d2-status').textContent = d2StatusText;
+                $('d2-status').textContent = t2.status || (t2.connected ? 'Connected' : 'Waiting…');
                 const d2Configured = d2.radio_configured ?? !!d2.radio_port;
                 const d2Open = !!(d2.radio_running && (d2.port_open ?? true));
-                const d2Msg = d2Open
+                $('d2-radio-status').textContent = d2Open
                     ? `Ground radio open · ${d2.radio_port}`
                     : (!d2Configured ? 'Waiting to connect (not assigned yet)' : (d2.radio_error || 'Radio disconnected'));
-                $('d2-radio-status').textContent = d2Msg;
-                $('sbs-d2-radio-status').textContent = d2Msg;
                 const d2DotClass = 'dot ' + (d2Open ? 'ok' : 'bad');
                 $('d2-radio-dot').className = d2DotClass;
-                $('sbs-d2-radio-dot').className = d2DotClass;
                 if ($('d2-radio-dot-sub')) $('d2-radio-dot-sub').className = d2DotClass;
                 $('drone2-link-pill').textContent = d2Open
                     ? 'RADIO LINK · OPEN'
                     : (d2Configured ? 'RADIO LINK · OFFLINE' : 'WAITING · CONNECT');
-                $('sbs-link-pill').textContent = `${(portOpen ? 1 : 0) + (d2Open ? 1 : 0)}/2 LINKS`;
                 $('d2-connect-inline-btn').style.display = d2Open ? 'none' : 'inline-block';
-                $('sbs-d2-connect-inline-btn').style.display = d2Open ? 'none' : 'inline-block';
-                const d2LogText = (d2.events || []).slice(-8).map(e => new Date(e.time * 1000).toLocaleTimeString() + '  ' + (e.message || 'event')).join('\n') || 'No events yet.';
-                $('sbs-d2-event-log').textContent = d2LogText;
 
                 const topConnectBtn = $('open-connect-btn');
                 if (topConnectBtn) {
@@ -1767,11 +1651,6 @@
                 updateFlightButtons();
                 $('radio-status').textContent = 'Website backend unavailable';
                 $('radio-dot').className = 'dot bad';
-                $('sbs-d1-radio-status').textContent = 'Website backend unavailable';
-                $('sbs-d1-radio-dot').className = 'dot bad';
-                $('sbs-d2-radio-status').textContent = 'Website backend unavailable';
-                $('sbs-d2-radio-dot').className = 'dot bad';
-                $('sbs-link-pill').textContent = 'OFFLINE';
             }
             setTimeout(poll, 1200);
         }
@@ -2409,8 +2288,6 @@ updateDrone2Buttons();
     $('open-connect-btn').addEventListener('click', openConnectModal);
     $('d1-connect-inline-btn').addEventListener('click', openConnectModal);
     $('d2-connect-inline-btn').addEventListener('click', openConnectModal);
-    $('sbs-d1-connect-inline-btn').addEventListener('click', openConnectModal);
-    $('sbs-d2-connect-inline-btn').addEventListener('click', openConnectModal);
     $('close-connect-btn').addEventListener('click', closeModal);
     $('cancel-connect-btn').addEventListener('click', closeModal);
     backdrop.addEventListener('click', e => {
