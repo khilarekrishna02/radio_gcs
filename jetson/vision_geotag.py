@@ -137,6 +137,17 @@ def prune_buffer(buf, now):
 
 
 # ================= GEOTAGGER =================
+def _ultralytics_precision_kwargs(use_fp16):
+    """Return FP16 inference kwargs compatible with both old (`half`) and new (`quantize`) Ultralytics."""
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+        if "quantize" in DEFAULT_CFG_DICT:
+            return {"quantize": 16} if use_fp16 else {}
+    except Exception:
+        pass
+    return {"half": bool(use_fp16)}
+
+
 class Geotagger:
     """Owns the RealSense camera and the YOLO model. No Pixhawk connection of its own."""
 
@@ -232,7 +243,8 @@ class Geotagger:
         return model_str
 
     def _place_model(self):
-        self.use_half = 16
+        self.use_half = torch.cuda.is_available()
+        self._infer_precision_kwargs = _ultralytics_precision_kwargs(self.use_half)
         if torch.cuda.is_available():
             self.model.to("cuda:0")
             print("[INFO] YOLO moved to CUDA (Jetson GPU)")
@@ -492,9 +504,9 @@ class Geotagger:
                     img,
                     persist=True,
                     verbose=False,
-                    quantize=self.use_half,
                     imgsz=640,
-                    conf=self.conf_threshold
+                    conf=self.conf_threshold,
+                    **self._infer_precision_kwargs,
                 )[0]
                 end_infer = time.time()
                 yolo_time = end_infer - start_infer
