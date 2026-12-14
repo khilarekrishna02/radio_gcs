@@ -232,7 +232,7 @@ class Geotagger:
         return model_str
 
     def _place_model(self):
-        self.use_half = torch.cuda.is_available()
+        self.use_half = 16
         if torch.cuda.is_available():
             self.model.to("cuda:0")
             print("[INFO] YOLO moved to CUDA (Jetson GPU)")
