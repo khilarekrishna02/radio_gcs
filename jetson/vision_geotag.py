@@ -492,7 +492,7 @@ class Geotagger:
                     img,
                     persist=True,
                     verbose=False,
-                    half=self.use_half,
+                    quantize=self.use_half,
                     imgsz=640,
                     conf=self.conf_threshold
                 )[0]
