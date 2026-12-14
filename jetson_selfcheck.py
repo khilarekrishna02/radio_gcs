@@ -245,7 +245,7 @@ def check_model(path):
         if torch.cuda.is_available():
             model.to("cuda:0")
         frame = np.zeros((720, 1280, 3), np.uint8)
-        quantize = torch.cuda.is_available()
+        quantize = 16
         for _ in range(3):
             model.track(frame, persist=True, verbose=False, quantize=quantize, imgsz=640, conf=0.5)
         n, t0 = 20, time.time()
