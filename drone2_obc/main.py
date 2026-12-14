@@ -1,6 +1,11 @@
-
+import os
+import sys
 import threading
 import time
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
 from pixhawk import PixhawkController
 from radio_bridge import RadioBridge

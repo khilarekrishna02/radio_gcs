@@ -1,7 +1,13 @@
 """Pi-side local API and process supervisor. Radio serial is opened only here via RadioBridge."""
 import os
+import sys
 import threading
 from flask import Flask, jsonify
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 import config
 from pixhawk import PixhawkController
 from radio_bridge import RadioBridge

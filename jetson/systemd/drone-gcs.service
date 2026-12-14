@@ -4,17 +4,18 @@ After=network.target
 
 [Service]
 Type=simple
-User=jetson-arsc
+User=%i
 SupplementaryGroups=dialout video plugdev
-WorkingDirectory=/home/jetson-arsc/radio_gcs/jetson
+# Use install_service.sh to set User, WorkingDirectory, and ExecStart for your current repo path.
+WorkingDirectory=%h/radio_gcs/jetson
 # Prefer the stable names from: ls -l /dev/serial/by-id/
 Environment=GCS_RADIO_PORT=/dev/ttyUSB0
 Environment=GCS_RADIO_BAUD=57600
 Environment=PIXHAWK_PORT=/dev/ttyACM0
 Environment=PIXHAWK_BAUD=115200
 Environment=PYTHONUNBUFFERED=1
-# Use the same interpreter as in a working manual run (check: which python)
-ExecStart=/usr/bin/python3 flask_app.py
+# Use the same interpreter as in a working manual run (check: which python3)
+ExecStart=/usr/bin/env python3 flask_app.py
 Restart=always
 RestartSec=3
 

@@ -84,6 +84,7 @@ import vision_geotag
 sys.stdout = old
 assert created["pipelines"] == 0 and buf.getvalue() == "", "import ran code!"
 assert hasattr(vision_geotag, "Geotagger")
+vision_geotag.BASE_DIR = WORK
 print("1. import vision_geotag: no side effects, Geotagger exists  OK")
 
 # ---------- 2. PixhawkController buffers through the real telemetry_loop ----------

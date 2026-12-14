@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-flight check for the Jetson. Run it from the jetson folder:
+"""Pre-flight check for the Jetson. Run it from anywhere (e.g. project root):
 
     python3 jetson_selfcheck.py                       # software, ports, files
     python3 jetson_selfcheck.py --camera              # + grab frames from the RealSense and measure FPS
@@ -20,12 +20,12 @@ import subprocess
 import sys
 import time
 
-import sys
-import os
-
 # Force Python to look in the 'jetson' folder FIRST, ignoring the laptop folder
-BASE_DIR = os.path.abspath(os.path.dirname(__file__))
-sys.path.insert(0, os.path.join(BASE_DIR, "jetson"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+JETSON_DIR = os.path.join(BASE_DIR, "jetson")
+MODELS_DIR = os.path.join(BASE_DIR, "models")
+if JETSON_DIR not in sys.path:
+    sys.path.insert(0, JETSON_DIR)
 
 
 
@@ -119,16 +119,24 @@ def check_files():
         "models/aman_realsense_26m-no-p2.pt",
         "models/bestest_realsense_finetune.pt",
     ):
-        if os.path.isfile(name):
-            ok(f"{name} present ({os.path.getsize(name) / 1e6:.1f} MB)")
+        full_path = os.path.join(BASE_DIR, name)
+        if os.path.isfile(full_path):
+            ok(f"{name} present ({os.path.getsize(full_path) / 1e6:.1f} MB)")
         else:
-            (bad if name == "bestest.pt" else warn)(f"{name} not found in {os.getcwd()} (the page's model list needs it here; the Jetson cannot download it in the field)")
+            (bad if os.path.basename(name) == "bestest.pt" else warn)(
+                f"{name} not found in {MODELS_DIR} (the page's model list needs it here; the Jetson cannot download it in the field)"
+            )
     crlf = []
-    for pattern in ("*.py", "*.service"):
+    for pattern in (
+        os.path.join(BASE_DIR, "*.py"),
+        os.path.join(JETSON_DIR, "*.py"),
+        os.path.join(JETSON_DIR, "systemd", "*.service"),
+        os.path.join(JETSON_DIR, "systemd", "*.sh"),
+    ):
         for path in glob.glob(pattern):
             with open(path, "rb") as f:
                 if b"\r\n" in f.read():
-                    crlf.append(path)
+                    crlf.append(os.path.relpath(path, BASE_DIR))
     if crlf:
         bad("Windows line endings (CRLF) in: " + ", ".join(crlf) + "  -> fix: sed -i 's/\\r$//' <file>  (breaks .service files)")
     else:
@@ -213,7 +221,21 @@ def check_camera():
         bad(f"camera test failed: {exc}")
 
 
+def _resolve_model_arg(path):
+    if os.path.isabs(path) or os.path.isfile(path):
+        return path
+    for candidate in (
+        os.path.join(BASE_DIR, path),
+        os.path.join(MODELS_DIR, path),
+        os.path.join(JETSON_DIR, path),
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return path
+
+
 def check_model(path):
+    path = _resolve_model_arg(path)
     section(f"Model speed: {path}")
     try:
         import numpy as np
@@ -241,7 +263,6 @@ def main():
     ap.add_argument("--camera", action="store_true", help="also grab frames from the RealSense")
     ap.add_argument("--model", metavar="FILE.pt", help="also time inference with this model")
     args = ap.parse_args()
-    sys.path.insert(0, os.getcwd())
     check_python_packages()
     check_gpu()
     check_ports_and_config()

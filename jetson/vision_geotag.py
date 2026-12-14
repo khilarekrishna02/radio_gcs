@@ -11,7 +11,7 @@ original script. What changed:
     Pixhawk as STATUSTEXT
 """
 
-import os, time, threading, json, csv, shutil
+import os, sys, time, threading, json, csv, shutil
 from datetime import datetime
 from math import cos, radians, degrees
 from collections import defaultdict
@@ -20,12 +20,15 @@ import cv2
 import pandas as pd
 import numpy as np
 from ultralytics import YOLO
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(BASE_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from annotate_video import annotate_session_video, open_video_writer
 
 # ================= USER CONFIG =================
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT_DIR = os.path.dirname(BASE_DIR)
-
 MODEL_PATH = os.path.join(ROOT_DIR, "models", "bestest.pt")
 OUTPUT_FOLDER = os.getenv("VISION_OUTPUT_DIR", os.path.expanduser("~/nidar_out"))
 
@@ -205,14 +208,24 @@ class Geotagger:
 
     # ---------- model ----------
     def _resolve_model_path(self, model_ref):
-        """Resolve a bare model filename against the configured models directory when present."""
+        """Resolve a relative or bare model reference against configured model directories."""
         model_str = str(model_ref)
-        if os.path.isabs(model_str) or os.path.dirname(model_str) or os.path.isfile(model_str):
+        if os.path.isabs(model_str) or os.path.isfile(model_str):
             return model_str
         candidates = []
-        if getattr(self, "model_dir", None):
-            candidates.append(os.path.join(self.model_dir, model_str))
-        candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models", model_str)))
+        if os.path.dirname(model_str):
+            candidates.extend([
+                os.path.join(ROOT_DIR, model_str),
+                os.path.join(BASE_DIR, model_str),
+            ])
+        else:
+            if getattr(self, "model_dir", None):
+                candidates.append(os.path.join(self.model_dir, model_str))
+            candidates.extend([
+                os.path.join(ROOT_DIR, "models", model_str),
+                os.path.join(BASE_DIR, "models", model_str),
+                os.path.join(BASE_DIR, model_str),
+            ])
         for candidate in candidates:
             if os.path.isfile(candidate):
                 return candidate
@@ -563,8 +576,8 @@ class Geotagger:
         self._record_frame(img, frame_dets, ts)
 
         if detection_happened and SAVE_DETECTION_FRAMES:
-            fname = f"{OUTPUT_FOLDER}/frame_{self.frame:06d}_{int(ts*1000)}.jpg"
-            cv2.imwrite(fname,vis)
+            fname = os.path.join(OUTPUT_FOLDER, f"frame_{self.frame:06d}_{int(ts*1000)}.jpg")
+            cv2.imwrite(fname, vis)
 
         self.frame+=1
         return vis, targets

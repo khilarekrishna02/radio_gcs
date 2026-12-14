@@ -8,6 +8,11 @@ import tempfile
 import threading
 from functools import wraps
 from flask import Flask, jsonify, render_template, request, send_file
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 import config
 try:
     from port_detector import (
@@ -43,7 +48,11 @@ from route_optimizer import (
     generate_waypoints
 )
 
-app = Flask(__name__, template_folder="templates")
+app = Flask(
+    __name__,
+    template_folder=os.path.join(BASE_DIR, "templates"),
+    static_folder=os.path.join(BASE_DIR, "static"),
+)
 
 # Resolve ports for bridges. When auto-detection is enabled and no explicit env
 # override was provided, start unassigned (None) so deferred drones wait cleanly

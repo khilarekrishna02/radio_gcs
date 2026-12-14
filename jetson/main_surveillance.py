@@ -1,15 +1,16 @@
+import os
+import sys
 import time
 import threading
 import traceback
-from vision_geotag import Geotagger, MIN_POINTS_FILTER
-
-import sys
-import os
 
 # Force Python to read config and modules ONLY from the jetson subfolder
-BASE_DIR = os.path.abspath(os.path.dirname(__file__))
-sys.path.insert(0, os.path.join(BASE_DIR, "jetson"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from vision_geotag import Geotagger, MIN_POINTS_FILTER
 
 TARGET_SEND_PERIOD_S = 1.0       # max rate of TARGET messages per person
 TARGET_REBROADCAST_S = 10.0      # re-send every confirmed target now and then (radio drops packets)

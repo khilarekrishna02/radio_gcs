@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-LAPTOP_DIR = os.path.abspath(os.path.dirname(__file__))
+LAPTOP_DIR = os.path.dirname(os.path.abspath(__file__))
 JETSON_DIR = os.path.abspath(os.path.join(LAPTOP_DIR, "..", "jetson"))
 if LAPTOP_DIR not in sys.path:
     sys.path.insert(0, LAPTOP_DIR)

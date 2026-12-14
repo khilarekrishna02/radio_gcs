@@ -3,6 +3,8 @@
 defines all of these names."""
 import os
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 AUTO_DETECT_PORTS = os.getenv("GCS_AUTO_DETECT_PORTS", "1").lower() not in ("0", "false", "no")
 
 RADIO_PORT = os.getenv("GCS_RADIO_PORT", "COM12")
@@ -15,12 +17,12 @@ RADIO2_BAUD = int(os.getenv("GCS_RADIO2_BAUD", "57600"))
 
 WEB_HOST = os.getenv("GCS_WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.getenv("GCS_WEB_PORT", "5000"))
-MISSION_DIR = os.getenv("GCS_MISSION_DIR", os.path.join(os.path.dirname(__file__), "missions"))
+MISSION_DIR = os.getenv("GCS_MISSION_DIR", os.path.join(BASE_DIR, "missions"))
 RADIO_TIMEOUT = float(os.getenv("GCS_RADIO_TIMEOUT", "8"))
 CHUNK_BYTES = int(os.getenv("GCS_CHUNK_BYTES", "360"))
 
 # Directories
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+DATA_DIR = os.path.join(BASE_DIR, "data")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
 VIDEO_OUTPUT_DIR = os.path.join(DATA_DIR, "outputs")
 
