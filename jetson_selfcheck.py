@@ -245,21 +245,14 @@ def check_model(path):
         if torch.cuda.is_available():
             model.to("cuda:0")
         frame = np.zeros((720, 1280, 3), np.uint8)
-        use_fp16 = torch.cuda.is_available()
-        precision_kwargs = {"half": use_fp16}
-        try:
-            from ultralytics.cfg import DEFAULT_CFG_DICT
-            if "quantize" in DEFAULT_CFG_DICT:
-                precision_kwargs = {"quantize": 16} if use_fp16 else {}
-        except Exception:
-            pass
+        quantize = 16
         for _ in range(3):
-            model.track(frame, persist=True, verbose=False, imgsz=640, conf=0.5, **precision_kwargs)
+            model.track(frame, persist=True, verbose=False, quantize=quantize, imgsz=640, conf=0.5)
         n, t0 = 20, time.time()
         for _ in range(n):
-            model.track(frame, persist=True, verbose=False, imgsz=640, conf=0.5, **precision_kwargs)
+            model.track(frame, persist=True, verbose=False, quantize=quantize, imgsz=640, conf=0.5)
         fps = n / (time.time() - t0)
-        msg = f"{path}: {fps:.1f} inferences/s on {'GPU' if use_fp16 else 'CPU'}"
+        msg = f"{path}: {fps:.1f} inferences/s on {'GPU' if quantize else 'CPU'}"
         (ok if fps >= 8 else warn)(msg + ("" if fps >= 8 else "  (low - fly slower/higher or use a smaller model)"))
     except Exception as exc:
         bad(f"model test failed: {exc}")
