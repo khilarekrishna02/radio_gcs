@@ -142,7 +142,7 @@ def check_files():
     else:
         ok("no CRLF line endings")
     free = shutil.disk_usage(os.path.expanduser("~")).free / 1e9
-    (ok if free > 2 else warn)(f"{free:.1f} GB free in home (detection frames are saved to ~/nidar_out)")
+    (ok if free > 2 else warn)(f"{free:.1f} GB free in home (detection frames are saved to ./nidar_out)")
 
 
 def check_import_is_clean():

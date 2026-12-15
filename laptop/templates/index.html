@@ -899,7 +899,7 @@
                                     </div>
                                     <div class="field">
                                         <label for="jetson-scp-dir">Jetson Output Folder</label>
-                                        <input type="text" id="jetson-scp-dir" value="~/nidar_out">
+                                        <input type="text" id="jetson-scp-dir" value="./nidar_out">
                                     </div>
                                 </div>
                                 <div class="actions" style="margin-bottom: 14px;">
@@ -2045,7 +2045,7 @@
 
         $('vision-scp-btn').addEventListener('click', async () => {
             const host = $('jetson-scp-host').value.trim();
-            const remoteDir = $('jetson-scp-dir').value.trim() || '~/nidar_out';
+            const remoteDir = $('jetson-scp-dir').value.trim() || './nidar_out';
             if (!host) {
                 toast('Enter the Jetson SSH target first (e.g. jetson-arsc@192.168.1.50).', 'error');
                 return;

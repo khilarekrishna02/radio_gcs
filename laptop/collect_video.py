@@ -93,12 +93,12 @@ def process_local_session(session_dir, output_dir=None, csv_dest=None):
     }
 
 
-def collect_from_jetson_scp(host, remote_dir="~/nidar_out", output_dir=None, csv_dest=None):
+def collect_from_jetson_scp(host, remote_dir="./nidar_out", output_dir=None, csv_dest=None):
     """Pull the latest annotated video and synced CSV from Jetson over scp."""
     host = str(host or "").strip()
     if not host:
         raise ValueError("Jetson host (e.g. jetson-arsc@192.168.1.50) is required.")
-    remote_base = str(remote_dir or "~/nidar_out").rstrip("/")
+    remote_base = str(remote_dir or "./nidar_out").rstrip("/")
     dest_dir = output_dir or config.VIDEO_OUTPUT_DIR
     dest_csv = csv_dest or config.DRONE1_CSV_PATH
     os.makedirs(dest_dir, exist_ok=True)
@@ -164,7 +164,7 @@ def main():
         description="Collect annotated RealSense videos from Jetson or process a copied session into laptop/data/outputs."
     )
     parser.add_argument("--host", help="Jetson SSH target (e.g. jetson-arsc@192.168.1.50) to pull latest video + CSV via scp")
-    parser.add_argument("--remote-dir", default="~/nidar_out", help="Jetson VISION_OUTPUT_DIR (default: ~/nidar_out)")
+    parser.add_argument("--remote-dir", default="./nidar_out", help="Jetson VISION_OUTPUT_DIR (default: ./nidar_out)")
     parser.add_argument("--session-dir", help="Local copied Jetson session folder to annotate and save")
     parser.add_argument("--output-dir", default=config.VIDEO_OUTPUT_DIR, help="Laptop output folder")
     args = parser.parse_args()

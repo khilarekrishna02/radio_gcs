@@ -719,7 +719,7 @@ def save_vision_output():
             try:
                 res = collect_from_jetson_scp(
                     host=data.get("host"),
-                    remote_dir=data.get("remote_dir") or "~/nidar_out",
+                    remote_dir=data.get("remote_dir") or "./nidar_out",
                     output_dir=config.VIDEO_OUTPUT_DIR,
                     csv_dest=config.DRONE1_CSV_PATH,
                 )
