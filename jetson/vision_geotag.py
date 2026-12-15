@@ -30,7 +30,7 @@ from annotate_video import annotate_session_video, open_video_writer
 
 # ================= USER CONFIG =================
 MODEL_PATH = os.path.join(ROOT_DIR, "models", "bestest.pt")
-OUTPUT_FOLDER = os.getenv("VISION_OUTPUT_DIR", os.path.expanduser("~/nidar_out"))
+OUTPUT_FOLDER = "./nidar_output"
 
 CSV_OUT_BASE = "human_detections_geotagged"
 CONF_THRESHOLD = 0.50  # Enforced to prevent phantom waypoints
