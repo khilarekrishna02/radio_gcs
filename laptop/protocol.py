@@ -19,23 +19,7 @@ def decode_message(line):
     return message
 import json
 
-PROTOCOL_VERSION = 1
 
-
-def encode_message(message_type, payload=None, request_id=None):
-    msg = {"v": PROTOCOL_VERSION, "type": message_type}
-    if request_id is not None:
-        msg["request_id"] = str(request_id)
-    if payload is not None:
-        msg["payload"] = payload
-    return (json.dumps(msg, separators=(",", ":"), ensure_ascii=True) + "\n").encode("utf-8")
-
-
-def decode_message(line):
-    msg = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
-    if msg.get("v") != PROTOCOL_VERSION or not isinstance(msg.get("type"), str):
-        raise ValueError("Unsupported or malformed radio message")
-    return msg
 
 
 def parse_qgc_wpl(text):

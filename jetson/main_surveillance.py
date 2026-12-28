@@ -32,7 +32,7 @@ def surveillance_loop(pixhawk_controller, running_event, radio_link):
                 )
 
         vision = Geotagger(
-            model_path=os.path.join(ROOT_DIR, "models", "bestest.pt"),
+            model_path=os.path.join(".", "models", "bestest.pt"),
             conf_threshold=0.50,
             on_annotation_done=_on_annotated,
         )

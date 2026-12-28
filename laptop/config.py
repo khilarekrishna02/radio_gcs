@@ -1,6 +1,4 @@
-"""Jetson-side settings. Every value can be overridden by an environment variable
-(the systemd unit sets them). Keep your own rpi/config.py instead if it already
-defines all of these names."""
+
 import os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
