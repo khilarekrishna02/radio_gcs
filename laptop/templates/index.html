@@ -398,6 +398,8 @@
         .btn.primary { background: var(--btn-primary-bg); border-color: var(--btn-primary-border); color: var(--btn-primary-text); }
         .btn.green { background: var(--btn-green-bg); border-color: var(--btn-green-border); color: var(--btn-green-text); }
         .btn.warn { background: var(--btn-warn-bg); border-color: var(--btn-warn-border); color: var(--btn-warn-text); }
+        .btn.danger { background: #b9382c; border-color: #92281e; color: #fffaf5; }
+        [data-theme="dark"] .btn.danger { background: #7a2323; border-color: #a83a3a; color: #ffe8e8; }
         .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
         
         .telemetry { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -971,6 +973,10 @@
                                 <button type="button" class="btn" data-flight-drone="1" data-flight-mode="LOITER" aria-pressed="false" disabled>LOITER</button>
                                 <button type="button" class="btn warn" data-flight-drone="1" data-flight-mode="LAND" aria-pressed="false" disabled>LAND</button>
                             </div>
+                            <h3>Onboard Service</h3>
+                            <div class="actions">
+                                <button type="button" class="btn danger" id="btnRestartService" onclick="restartDroneService()">🔄 Restart Jetson Service</button>
+                            </div>
                             <div class="muted" style="margin-top:12px;line-height:1.6;">Mode changes can interrupt an autonomous mission. STABILIZE and ALT HOLD require an RC pilot ready to take control. LAND descends at the current position; verify the landing area. DISARM only after landing. Use RC for immediate takeover.</div>
                             <div class="statusline"><span id="d1-control-result" role="status">No command sent.</span></div>
                         </section>
@@ -1337,6 +1343,11 @@
                     b.classList.toggle('primary', active);
                     b.setAttribute('aria-pressed', String(active));
                 });
+            }
+            const restartBtn = $('btnRestartService');
+            if (restartBtn) {
+                const d1Armed = flightControlFresh(1) && flightControls[1].armed === 'ARMED';
+                restartBtn.disabled = d1Armed || flightControls[1].busy || restartBtn.dataset.busy === '1';
             }
         }
 
@@ -2630,28 +2641,38 @@ updateDrone2Buttons();
     refreshVisible();
 })();
 async function restartDroneService() {
-  if (!confirm("Restart drone-gcs.service on the Jetson? Telemetry will pause briefly.")) {
-    return;
-  }
-  const btn = document.getElementById("btnRestartService");
-  btn.disabled = true;
-  try {
-    const resp = await fetch("/api/drone1/restart-service", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ operator_confirmed: true }),
-    });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) {
-      alert("Restart failed: " + (data.error || data.message || resp.statusText));
-    } else {
-      alert(data.message || "Jetson service is restarting...");
+    if (flightControlFresh(1) && flightControls[1].armed === 'ARMED') {
+        toast('Cannot restart drone-gcs while Drone 1 is ARMED.', 'error');
+        return;
     }
-  } catch (err) {
-    alert("Request failed: " + err.message);
-  } finally {
-    btn.disabled = false;
-  }
+    if (!confirm('Restart drone-gcs service on the Jetson?\n\nTelemetry and camera recording will pause for ~5–15 seconds.\nIf telemetry is stale, verify visually or via RC that Drone 1 is disarmed on the ground first.')) {
+        return;
+    }
+    if (flightControlFresh(1) && flightControls[1].armed === 'ARMED') {
+        toast('Cannot restart drone-gcs while Drone 1 is ARMED.', 'error');
+        return;
+    }
+    const btn = $('btnRestartService');
+    const result = $('d1-control-result');
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    result.textContent = 'Sending restart request to Jetson…';
+    toast('Sending restart command to Jetson…');
+    try {
+        const d = await api('/api/drone1/restart-service', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ operator_confirmed: true }),
+        });
+        result.textContent = d.message || 'Restarting drone-gcs service… telemetry will resume shortly.';
+        toast(result.textContent);
+    } catch (err) {
+        result.textContent = 'Restart failed: ' + err.message;
+        toast(result.textContent, 'error');
+    } finally {
+        btn.dataset.busy = '0';
+        updateFlightButtons();
+    }
 }
 
 </script>

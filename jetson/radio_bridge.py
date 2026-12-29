@@ -24,6 +24,10 @@ class RadioBridge:
         self.telemetry_thread = None
         self.write_lock = threading.Lock()
         self.handler_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._command_busy = False
+        self._inflight_request_id = None
+        self._inflight_kind = None
         self.transfer = None
         self.mission_path = None
         self.last_error = None
@@ -108,9 +112,56 @@ class RadioBridge:
         if request_id is None:
             return
         key = str(request_id)
-        self.response_cache[key] = response
-        if len(self.response_cache) > 200:
-            self.response_cache.pop(next(iter(self.response_cache)))
+        with self._state_lock:
+            self.response_cache[key] = response
+            if len(self.response_cache) > 200:
+                self.response_cache.pop(next(iter(self.response_cache)))
+
+    def _get_cached_response(self, request_id):
+        if request_id is None:
+            return None
+        with self._state_lock:
+            return self.response_cache.get(str(request_id))
+
+    def _schedule_restart(self):
+        def _delayed_exit():
+            # Give the SiK radio time to transmit the flushed RESPONSE packet.
+            time.sleep(0.8)
+            self.running.clear()
+            self._drop_serial()
+            # Hard-exit the process so systemd restarts drone-gcs.service.
+            os._exit(1)
+
+        threading.Thread(
+            target=_delayed_exit,
+            daemon=True,
+            name="service-restart",
+        ).start()
+
+    def _execute_and_respond(self, kind, payload, request_id):
+        try:
+            data, response_text = self._handle(kind, payload)
+            response = {"ok": True, "message": str(response_text), "data": data or {}}
+        except Exception as exc:
+            self._event(f"{kind} failed: {exc}", "error")
+            response = {"ok": False, "message": str(exc), "data": {}}
+        self._cache_response(request_id, response)
+        try:
+            self.send("RESPONSE", response, request_id)
+        except Exception as exc:
+            self.last_error = str(exc)
+        if kind == "RESTART_SERVICE" and response["ok"]:
+            self._schedule_restart()
+
+    def _run_command_worker(self, kind, payload, request_id):
+        try:
+            with self.handler_lock:
+                self._execute_and_respond(kind, payload, request_id)
+        finally:
+            with self._state_lock:
+                self._command_busy = False
+                self._inflight_request_id = None
+                self._inflight_kind = None
 
     def _event(self, message, level="info", progress=None, total=None):
         payload = {"message": message, "level": level, "time": time.time()}
@@ -138,23 +189,41 @@ class RadioBridge:
                     continue
 
                 msg = decode_message(line)
+                kind = msg.get("type")
                 request_id = msg.get("request_id")
                 payload = msg.get("payload") or {}
-                if request_id is not None and str(request_id) in self.response_cache:
-                    cached = self.response_cache[str(request_id)]
+                cached = self._get_cached_response(request_id)
+                if cached is not None:
                     self.send("RESPONSE", cached, request_id)
                     continue
-                try:
-                    with self.handler_lock:
-                        data, response_text = self._handle(msg.get("type"), payload)
-                    response = {"ok": True, "message": str(response_text), "data": data or {}}
-                    self._cache_response(request_id, response)
-                    self.send("RESPONSE", response, request_id)
-                except Exception as exc:
-                    self._event(f"{msg.get('type')} failed: {exc}", "error")
-                    response = {"ok": False, "message": str(exc), "data": {}}
-                    self._cache_response(request_id, response)
-                    self.send("RESPONSE", response, request_id)
+                # Fast path: never let a hung vision/Pixhawk command block PING or RESTART_SERVICE.
+                if kind in ("PING", "RESTART_SERVICE"):
+                    self._execute_and_respond(kind, payload, request_id)
+                    continue
+                req_key = str(request_id) if request_id is not None else None
+                with self._state_lock:
+                    if self._command_busy:
+                        if req_key is not None and req_key == self._inflight_request_id:
+                            continue
+                        busy_kind = self._inflight_kind
+                    else:
+                        self._command_busy = True
+                        self._inflight_request_id = req_key
+                        self._inflight_kind = kind
+                        busy_kind = None
+                if busy_kind is not None:
+                    self.send(
+                        "RESPONSE",
+                        {"ok": False, "message": f"Busy executing {busy_kind}; try again shortly", "data": {}},
+                        request_id,
+                    )
+                    continue
+                threading.Thread(
+                    target=self._run_command_worker,
+                    args=(kind, payload, request_id),
+                    daemon=True,
+                    name="cmd-worker",
+                ).start()
             except serial.SerialException as exc:
                 self.last_error = f"Radio serial error: {exc}"
                 self._drop_serial()
@@ -268,6 +337,12 @@ class RadioBridge:
                 raise ValueError("Model must be a .pt file")
             vision.load_model(name)
             return {"model": name}, f"Model switched to {name}"
+        if kind == "RESTART_SERVICE":
+            if p.get("operator_confirmed") is not True:
+                raise PermissionError("Operator confirmation is required")
+            if self.pixhawk and self.pixhawk.telemetry.get("armed") == "ARMED":
+                raise RuntimeError("Refusing to restart drone-gcs while drone is ARMED")
+            return {"restarting": True, "service": "drone-gcs"}, "Restarting drone-gcs service"
         raise ValueError(f"Unsupported message type: {kind}")
 
     def _telemetry_sender(self):

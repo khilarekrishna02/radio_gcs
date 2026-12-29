@@ -686,11 +686,12 @@ def restart_drone1_service():
     if body.get("operator_confirmed") is not True:
         return jsonify({"ok": False, "error": "Operator confirmation is required"}), 400
     try:
-        ensure_radio()
+        ensure_radio(bridge, "drone1")
         res = bridge.request(
             "RESTART_SERVICE",
             {"operator_confirmed": True},
             timeout=10,
+            attempts=1,
         )
         return jsonify({
             "ok": True,
