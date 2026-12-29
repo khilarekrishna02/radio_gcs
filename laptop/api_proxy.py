@@ -8,6 +8,26 @@ import tempfile
 import threading
 from functools import wraps
 from flask import Flask, jsonify, render_template, request, send_file
+import atexit
+import json
+import os
+import queue
+import threading
+import time
+from datetime import datetime
+
+# Relative to your current working directory -> ./log/proxy_traffic.log
+# Tip: if you ever launch api_proxy.py from a parent folder and want it
+# anchored next to api_proxy.py instead, swap "./log" for:
+# os.path.join(os.path.dirname(os.path.abspath(__file__)), "log")
+LOG_DIR = "./log"
+LOG_FILE = os.path.join(LOG_DIR, "proxy_traffic.log")
+
+COL_WIDTH = 55
+MAX_QUEUE_SIZE = 5000         # Caps RAM; drops excess logs instead of stalling the drone
+BATCH_SIZE = 200              # Max entries formatted & written per chunk
+MAX_BYTES = 10 * 1024 * 1024  # 10 MB per log file
+BACKUP_COUNT = 5              # Keeps proxy_traffic.log.1 through .5
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -500,6 +520,185 @@ def generate():
             pass
 
 
+
+class FastSideBySideLogger:
+    def __init__(
+        self,
+        filepath: str,
+        max_bytes: int = MAX_BYTES,
+        backup_count: int = BACKUP_COUNT,
+    ):
+        self._filepath = filepath
+        self._max_bytes = max_bytes
+        self._backup_count = backup_count
+
+        self._q = queue.Queue(maxsize=MAX_QUEUE_SIZE)
+        self._stop = threading.Event()
+        self._start_lock = threading.Lock()
+        self._started = False
+        self._thread = None
+        self.dropped = 0
+
+    def _ensure_started(self) -> None:
+        """Lazy startup so imports or Flask's reloader don't spawn duplicate threads."""
+        if self._started:
+            return
+        with self._start_lock:
+            if not self._started:
+                os.makedirs(os.path.dirname(self._filepath) or ".", exist_ok=True)
+                self._thread = threading.Thread(
+                    target=self._writer_loop, name="traffic-logger", daemon=True
+                )
+                self._thread.start()
+                atexit.register(self.close)
+                self._started = True
+
+    def log(self, source: str, data) -> None:
+        """Ultra-lightweight, non-blocking call for TELEM and GCS threads."""
+        if self._stop.is_set():
+            return
+        self._ensure_started()
+        payload = data.copy() if isinstance(data, dict) else data
+        try:
+            self._q.put_nowait((time.time(), source, payload))
+        except queue.Full:
+            self.dropped += 1
+
+    def _format_entry(self, ts: float, source: str, data) -> str:
+        try:
+            stamp = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            if isinstance(data, (dict, list)):
+                text = json.dumps(data, separators=(",", ":"), default=str)
+            else:
+                text = str(data).replace("\r", " ").replace("\n", " ")
+
+            src = str(source).upper()
+            if src == "TELEM":
+                return f"{stamp} | {text:<{COL_WIDTH}} |\n"
+            if src == "GCS":
+                return f"{stamp} | {'':<{COL_WIDTH}} | {text}\n"
+            return f"{stamp} | [{src}] {text}\n"
+        except Exception as exc:
+            return f"{time.strftime('%Y-%m-%d %H:%M:%S')} | [LOGGER_ERR] {exc}\n"
+
+    def _open_file(self):
+        os.makedirs(os.path.dirname(self._filepath) or ".", exist_ok=True)
+        is_new = (
+            not os.path.exists(self._filepath)
+            or os.path.getsize(self._filepath) == 0
+        )
+        f = open(self._filepath, "a", encoding="utf-8", buffering=65536)
+        if is_new:
+            header = (
+                f"{'TIMESTAMP':<23} | {'TELEM':<{COL_WIDTH}} | GCS\n"
+                f"{'-' * 23}-+-{'-' * COL_WIDTH}-+-{'-' * COL_WIDTH}\n"
+            )
+            f.write(header)
+            f.flush()
+            return f, len(header.encode("utf-8"))
+        return f, os.path.getsize(self._filepath)
+
+    def _rotate_files(self) -> None:
+        if self._backup_count <= 0:
+            if os.path.exists(self._filepath):
+                os.remove(self._filepath)
+            return
+
+        for i in range(self._backup_count - 1, 0, -1):
+            src = f"{self._filepath}.{i}"
+            dst = f"{self._filepath}.{i + 1}"
+            if os.path.exists(src):
+                os.replace(src, dst)  # Safe overwrite on both Windows and Linux
+
+        if os.path.exists(self._filepath):
+            os.replace(self._filepath, f"{self._filepath}.1")
+
+    def _writer_loop(self) -> None:
+        f = None
+        current_size = 0
+        last_flush = time.monotonic()
+
+        try:
+            f, current_size = self._open_file()
+
+            while not self._stop.is_set() or not self._q.empty():
+                batch = []
+                try:
+                    batch.append(self._q.get(timeout=0.25))
+                except queue.Empty:
+                    continue
+
+                while len(batch) < BATCH_SIZE:
+                    try:
+                        batch.append(self._q.get_nowait())
+                    except queue.Empty:
+                        break
+
+                try:
+                    if f is None:
+                        f, current_size = self._open_file()
+
+                    chunk = "".join(
+                        self._format_entry(ts, src, data) for ts, src, data in batch
+                    )
+                    f.write(chunk)
+                    current_size += len(chunk.encode("utf-8"))
+
+                    now = time.monotonic()
+                    if now - last_flush >= 1.0:
+                        f.flush()
+                        last_flush = now
+
+                    if current_size >= self._max_bytes:
+                        f.flush()
+                        f.close()
+                        f = None
+                        self._rotate_files()
+                        f, current_size = self._open_file()
+                        last_flush = time.monotonic()
+                except Exception:
+                    # One weird disk hiccup won't kill the logger thread
+                    time.sleep(0.5)
+        finally:
+            if f is not None:
+                try:
+                    f.flush()
+                    f.close()
+                except Exception:
+                    pass
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+
+_logger = FastSideBySideLogger(LOG_FILE)
+
+
+def log_traffic(source: str, data) -> None:
+    _logger.log(source, data)
+
+@app.post("/api/drone1/restart-service")
+@flight_command_guard("drone1")
+def restart_drone1_service():
+    body = request.get_json(silent=True) or {}
+    if body.get("operator_confirmed") is not True:
+        return jsonify({"ok": False, "error": "Operator confirmation is required"}), 400
+    try:
+        ensure_radio()
+        res = bridge.request(
+            "RESTART_SERVICE",
+            {"operator_confirmed": True},
+            timeout=10,
+        )
+        return jsonify({
+            "ok": True,
+            "message": res.get("message", "Restarting drone-gcs service"),
+            "data": res.get("data", {}),
+        })
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
 @app.get("/api/download-waypoints")
 def download_waypoints():
     if not mission_path or not os.path.isfile(mission_path):

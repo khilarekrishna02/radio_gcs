@@ -2629,6 +2629,30 @@ updateDrone2Buttons();
     window.addEventListener('resize', refreshVisible);
     refreshVisible();
 })();
+async function restartDroneService() {
+  if (!confirm("Restart drone-gcs.service on the Jetson? Telemetry will pause briefly.")) {
+    return;
+  }
+  const btn = document.getElementById("btnRestartService");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("/api/drone1/restart-service", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operator_confirmed: true }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      alert("Restart failed: " + (data.error || data.message || resp.statusText));
+    } else {
+      alert(data.message || "Jetson service is restarting...");
+    }
+  } catch (err) {
+    alert("Request failed: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
 
 </script>
 </body>
