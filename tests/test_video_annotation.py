@@ -32,7 +32,7 @@ import collect_video
 import api_proxy
 import config as laptop_config
 from radio_bridge import RadioBridge
-from route_optimizer import load_coords_from_csv
+from route_optimizer import brute_force_tsp, generate_waypoints, load_coords_from_csv
 
 
 def _make_sample_session(session_dir):
@@ -63,8 +63,8 @@ def _make_sample_session(session_dir):
     csv_path = os.path.join(session_dir, "confirmed_survivors.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["Person_ID", "Final_Lat", "Final_Lon"])
-        w.writerow([1, 18.527819, 73.852706])
+        w.writerow(["Person_ID", "Final_Lat", "Final_Lon", "Detection_Time"])
+        w.writerow([1, 18.527819, 73.852706, "2026-12-30 19:00:00"])
 
     meta_path = os.path.join(session_dir, "session_meta.json")
     with open(meta_path, "w", encoding="utf-8") as f:
@@ -111,9 +111,19 @@ class VideoAnnotationAndSyncTests(unittest.TestCase):
                 "1": {"lat": 18.527819, "lon": 73.852706, "time": 1.0},
             }
             rb.sync_targets_csv()
+            with open(csv_path, newline="", encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 2)
+            self.assertIn("Detection_Time", rows[0])
+            self.assertTrue(rows[0]["Detection_Time"])
             coords, skipped = load_coords_from_csv(csv_path)
             self.assertEqual(skipped, [])
             self.assertEqual(coords, [(18.527819, 73.852706), (18.528184, 73.852769)])
+            home = (18.527500, 73.852500)
+            _, best_path = brute_force_tsp(home, coords)
+            wpl = generate_waypoints(home, best_path, altitude=15, hold_time=3)
+            self.assertTrue(wpl.startswith("QGC WPL 110\n"))
+            self.assertEqual(len(wpl.splitlines()), 1 + 2 + len(coords) + 1)
 
     def test_collect_local_session_and_flask_endpoints(self):
         with tempfile.TemporaryDirectory(prefix="collect_end_") as tmp:
@@ -168,6 +178,8 @@ class VideoAnnotationAndSyncTests(unittest.TestCase):
                 csv_text = csv_resp.get_data(as_text=True)
                 csv_resp.close()
                 self.assertIn("18.527819", csv_text)
+                self.assertIn("Detection_Time", csv_text)
+                self.assertIn("2026-12-30 19:00:00", csv_text)
             finally:
                 laptop_config.VIDEO_OUTPUT_DIR = orig_out_dir
                 laptop_config.DRONE1_CSV_PATH = orig_csv

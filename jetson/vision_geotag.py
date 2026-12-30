@@ -64,10 +64,21 @@ SAVE_DETECTION_FRAMES = True      # write an annotated JPEG for every frame with
 # ================= DATAFRAME COLUMNS =================
 columns = [
     "Serial_No","Track_ID","Person_ID","Frame_Number","Frame_Timestamp_s",
+    "Detection_Time",
     "Center_X","Center_Y",
     "Geo_Lat_Raw","Geo_Lon_Raw",
     "Geo_Lat_Filtered","Geo_Lon_Filtered"
 ]
+
+
+def _format_detection_time(ts):
+    """Format a Unix epoch timestamp into a readable local timestamp string."""
+    if ts is None or pd.isna(ts):
+        return ""
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError):
+        return ""
 
 # ================= GEOMETRY (unchanged) =================
 def pixel_to_camera_ray(u,v,K):
@@ -305,7 +316,10 @@ class Geotagger:
                     self._detections_file.flush()
             for det in frame_dets:
                 if det.get("n", 0) >= MIN_POINTS_FILTER:
-                    self._session_confirmed[int(det["pid"])] = (det["filt_lat"], det["filt_lon"])
+                    pid = int(det["pid"])
+                    prev = self._session_confirmed.get(pid)
+                    first_ts = prev[2] if prev else ts
+                    self._session_confirmed[pid] = (det["filt_lat"], det["filt_lon"], first_ts)
             self._rec_frame_idx += 1
 
     def _stop_recording_and_annotate(self, async_annotate=True):
@@ -346,9 +360,9 @@ class Geotagger:
             confirmed_items = sorted(self._session_confirmed.items(), key=lambda item: item[0])
             with open(self._session_csv_path, "w", newline="", encoding="utf-8") as cf:
                 writer = csv.writer(cf)
-                writer.writerow(["Person_ID", "Final_Lat", "Final_Lon"])
-                for pid, (lat, lon) in confirmed_items:
-                    writer.writerow([pid, round(float(lat), 7), round(float(lon), 7)])
+                writer.writerow(["Person_ID", "Final_Lat", "Final_Lon", "Detection_Time"])
+                for pid, (lat, lon, det_ts) in confirmed_items:
+                    writer.writerow([pid, round(float(lat), 7), round(float(lon), 7), _format_detection_time(det_ts)])
             shutil.copy2(self._session_csv_path, os.path.join(OUTPUT_FOLDER, "latest_drone1_survivors.csv"))
 
             raw_path = self._raw_video_path
@@ -577,6 +591,7 @@ class Geotagger:
 
             self.rows.append([
                 self.serial,tid,pid,self.frame,round(ts,3),
+                _format_detection_time(ts),
                 round(cx,1),round(cy,1),
                 lat,lon,filt_lat,filt_lon
             ])
@@ -617,14 +632,19 @@ class Geotagger:
         try:
             valid = df.dropna(subset=["Geo_Lat_Filtered", "Geo_Lon_Filtered"])
             final_track_locations = (
-                valid.groupby("Track_ID")[["Geo_Lat_Filtered", "Geo_Lon_Filtered"]]
-                     .median()
-                     .reset_index()
+                valid.groupby("Track_ID", as_index=False)
+                     .agg({
+                         "Geo_Lat_Filtered": "median",
+                         "Geo_Lon_Filtered": "median",
+                         "Frame_Timestamp_s": "min",
+                     })
                      .rename(columns={
                          "Geo_Lat_Filtered": "Final_Lat",
                          "Geo_Lon_Filtered": "Final_Lon"
                      })
             )
+            final_track_locations["Detection_Time"] = final_track_locations["Frame_Timestamp_s"].map(_format_detection_time)
+            final_track_locations = final_track_locations[["Track_ID", "Final_Lat", "Final_Lon", "Detection_Time"]]
             final_track_locations.to_csv(
                  os.path.join(BASE_DIR, "final_locations_per_track.csv"),
                 index=False

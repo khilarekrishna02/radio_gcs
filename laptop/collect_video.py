@@ -24,6 +24,7 @@ from annotate_video import (
     annotate_session_video,
     find_session_files,
     load_confirmed_survivors,
+    load_confirmed_survivor_rows,
 )
 
 
@@ -33,16 +34,21 @@ def sync_drone1_csv_from_source(src_csv_path, dest_csv_path=None):
     if not src_csv_path or not os.path.isfile(src_csv_path):
         raise FileNotFoundError(f"Survivor CSV not found: {src_csv_path}")
 
-    confirmed = load_confirmed_survivors(src_csv_path)
+    confirmed_rows = load_confirmed_survivor_rows(src_csv_path)
+    deduped = {}
+    for pid, lat, lon, det_time in confirmed_rows:
+        prev = deduped.get(pid)
+        keep_time = (prev[2] if prev and prev[2] else det_time)
+        deduped[pid] = (lat, lon, keep_time)
     os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
     tmp_path = f"{dest}.tmp"
     with open(tmp_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["Person_ID", "Final_Lat", "Final_Lon"])
-        for pid, (lat, lon) in sorted(confirmed.items(), key=lambda item: item[0]):
-            writer.writerow([pid, round(float(lat), 7), round(float(lon), 7)])
+        writer.writerow(["Person_ID", "Final_Lat", "Final_Lon", "Detection_Time"])
+        for pid, (lat, lon, det_time) in sorted(deduped.items(), key=lambda item: item[0]):
+            writer.writerow([pid, round(float(lat), 7), round(float(lon), 7), det_time])
     os.replace(tmp_path, dest)
-    return {"csv_path": dest, "confirmed_count": len(confirmed)}
+    return {"csv_path": dest, "confirmed_count": len(deduped)}
 
 
 def save_annotated_output(src_video_path, output_dir=None, output_name=None):

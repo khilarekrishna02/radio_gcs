@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime
 import os
 import threading
 import time
@@ -65,9 +66,16 @@ class RadioBridge:
         )
         with open(tmp_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
-            writer.writerow(["Person_ID", "Final_Lat", "Final_Lon"])
+            writer.writerow(["Person_ID", "Final_Lat", "Final_Lon", "Detection_Time"])
             for pid, coords in items:
-                writer.writerow([pid, round(float(coords["lat"]), 7), round(float(coords["lon"]), 7)])
+                det_ts = coords.get("first_time", coords.get("time"))
+                det_time = ""
+                if det_ts is not None:
+                    try:
+                        det_time = datetime.fromtimestamp(float(det_ts)).strftime("%Y-%m-%d %H:%M:%S")
+                    except (TypeError, ValueError, OSError):
+                        det_time = ""
+                writer.writerow([pid, round(float(coords["lat"]), 7), round(float(coords["lon"]), 7), det_time])
         os.replace(tmp_path, self.targets_csv_path)
 
     def _emit_traffic(self, source, data):
@@ -183,9 +191,15 @@ class RadioBridge:
                     self._emit_traffic("TELEM", {"type": "TARGET", "pid": pid, "lat": lat, "lon": lon})
                     prev = self.detected_targets.get(pid)
                     changed = prev is None or prev["lat"] != lat or prev["lon"] != lon
+                    first_time = prev.get("first_time", prev.get("time")) if prev else self.last_rx
                     if prev is None:
                         self._log_event(f"New target {pid} at {lat:.6f}, {lon:.6f}")
-                    self.detected_targets[pid] = {"lat": lat, "lon": lon, "time": self.last_rx}
+                    self.detected_targets[pid] = {
+                        "lat": lat,
+                        "lon": lon,
+                        "first_time": first_time,
+                        "time": self.last_rx,
+                    }
                     if changed:
                         try:
                             self.sync_targets_csv()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Annotate a recorded RealSense video using only confirmed survivors from the synced CSV."""
 
+from contextlib import contextmanager
 import argparse
 import csv
 import json
@@ -16,6 +17,46 @@ CODEC_CANDIDATES = (
 )
 
 
+@contextmanager
+def _quiet_opencv_logs():
+    """Silence OpenCV backend-probing warnings (e.g. CV_IMAGES fallback) while testing codecs."""
+    logging_mod = getattr(getattr(cv2, "utils", None), "logging", None)
+    if logging_mod is None or not hasattr(logging_mod, "getLogLevel") or not hasattr(logging_mod, "setLogLevel"):
+        yield
+        return
+    silent = getattr(logging_mod, "LOG_LEVEL_SILENT", 0)
+    prev = logging_mod.getLogLevel()
+    logging_mod.setLogLevel(silent)
+    try:
+        yield
+    finally:
+        logging_mod.setLogLevel(prev)
+
+
+def _try_open_writer(out_path, fourcc_name, fps, width, height):
+    """Attempt to open a cv2.VideoWriter without letting failed probes leave empty files or log spam."""
+    fourcc = cv2.VideoWriter_fourcc(*fourcc_name)
+    backends = [b for b in (getattr(cv2, "CAP_FFMPEG", None), getattr(cv2, "CAP_GSTREAMER", None)) if b is not None]
+    with _quiet_opencv_logs():
+        for backend in backends:
+            writer = cv2.VideoWriter(out_path, backend, fourcc, fps, (int(width), int(height)))
+            if writer is not None and writer.isOpened():
+                return writer
+            if writer is not None:
+                writer.release()
+        writer = cv2.VideoWriter(out_path, fourcc, fps, (int(width), int(height)))
+        if writer is not None and writer.isOpened():
+            return writer
+        if writer is not None:
+            writer.release()
+    try:
+        if os.path.isfile(out_path) and os.path.getsize(out_path) == 0:
+            os.remove(out_path)
+    except OSError:
+        pass
+    return None
+
+
 def open_video_writer(base_path_no_ext, width, height, fps):
     """Try common OpenCV codecs and return (writer, output_path) or (None, None)."""
     if not hasattr(cv2, "VideoWriter") or not hasattr(cv2, "VideoWriter_fourcc"):
@@ -23,28 +64,30 @@ def open_video_writer(base_path_no_ext, width, height, fps):
     safe_fps = float(fps) if fps and fps > 0 else 15.0
     for fourcc_name, ext in CODEC_CANDIDATES:
         out_path = f"{base_path_no_ext}{ext}"
-        fourcc = cv2.VideoWriter_fourcc(*fourcc_name)
-        writer = cv2.VideoWriter(out_path, fourcc, safe_fps, (int(width), int(height)))
-        if writer is not None and writer.isOpened():
-            return writer, out_path
+        writer = _try_open_writer(out_path, fourcc_name, safe_fps, width, height)
         if writer is not None:
-            writer.release()
+            return writer, out_path
     return None, None
 
 
-def load_confirmed_survivors(csv_path):
-    """Load confirmed survivor IDs and final coordinates from CSV."""
-    confirmed = {}
+def load_confirmed_survivor_rows(csv_path):
+    """Load confirmed survivor rows as (pid, lat, lon, detection_time) tuples."""
+    rows = []
     if not csv_path or not os.path.isfile(csv_path):
-        return confirmed
+        return rows
     with open(csv_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         if not reader.fieldnames:
-            return confirmed
+            return rows
         id_col = None
         for candidate in ("Person_ID", "PID", "Track_ID"):
             if candidate in reader.fieldnames:
                 id_col = candidate
+                break
+        time_col = None
+        for candidate in ("Detection_Time", "Timestamp", "Time"):
+            if candidate in reader.fieldnames:
+                time_col = candidate
                 break
         for idx, row in enumerate(reader, start=1):
             try:
@@ -53,8 +96,14 @@ def load_confirmed_survivors(csv_path):
                 pid = int(float(row[id_col])) if id_col and row.get(id_col, "").strip() else idx
             except (KeyError, TypeError, ValueError):
                 continue
-            confirmed[pid] = (lat, lon)
-    return confirmed
+            det_time = (row.get(time_col) or "").strip() if time_col else ""
+            rows.append((pid, lat, lon, det_time))
+    return rows
+
+
+def load_confirmed_survivors(csv_path):
+    """Load confirmed survivor IDs and final coordinates from CSV."""
+    return {pid: (lat, lon) for pid, lat, lon, _ in load_confirmed_survivor_rows(csv_path)}
 
 
 def load_detections_by_frame(detections_path):
@@ -121,14 +170,8 @@ def annotate_session_video(
             os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
             if ext:
                 fourcc_name = "mp4v" if ext.lower() == ".mp4" else "XVID"
-                writer = cv2.VideoWriter(
-                    output_path,
-                    cv2.VideoWriter_fourcc(*fourcc_name),
-                    fps,
-                    (width, height),
-                )
-                if not writer.isOpened():
-                    writer.release()
+                writer = _try_open_writer(output_path, fourcc_name, fps, width, height)
+                if writer is None:
                     writer, output_path = open_video_writer(base_no_ext, width, height, fps)
             else:
                 writer, output_path = open_video_writer(base_no_ext, width, height, fps)
