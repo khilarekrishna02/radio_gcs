@@ -1,37 +1,29 @@
+import atexit
+from collections import deque
 from datetime import datetime
+import json
 import logging
 import math
 import os
+import queue
 import sys
-import time
 import tempfile
 import threading
+import time
 from functools import wraps
 from flask import Flask, jsonify, render_template, request, send_file
-import atexit
-import json
-import os
-import queue
-import threading
-import time
-from datetime import datetime
-
-# Relative to your current working directory -> ./log/proxy_traffic.log
-# Tip: if you ever launch api_proxy.py from a parent folder and want it
-# anchored next to api_proxy.py instead, swap "./log" for:
-# os.path.join(os.path.dirname(os.path.abspath(__file__)), "log")
-LOG_DIR = "./log"
-LOG_FILE = os.path.join(LOG_DIR, "proxy_traffic.log")
-
-COL_WIDTH = 55
-MAX_QUEUE_SIZE = 5000         # Caps RAM; drops excess logs instead of stalling the drone
-BATCH_SIZE = 200              # Max entries formatted & written per chunk
-MAX_BYTES = 10 * 1024 * 1024  # 10 MB per log file
-BACKUP_COUNT = 5              # Keeps proxy_traffic.log.1 through .5
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+
+# Always anchored next to api_proxy.py -> laptop/log/flight_<timestamp>.log
+LOG_DIR = os.path.join(BASE_DIR, "log")
+
+COL_WIDTH = 55
+MAX_QUEUE_SIZE = 5000  # Caps RAM; drops excess logs instead of stalling the drone
+BATCH_SIZE = 200       # Max entries formatted & processed per chunk
+MAX_ENTRIES = 500      # Keep the last 500 entries per GCS session flight log
 
 import config
 try:
@@ -88,12 +80,16 @@ bridge = RadioBridge(
     config.RADIO_BAUD,
     exclude_ports_fn=lambda: [drone2_bridge.port] if drone2_bridge.port else [],
     targets_csv_path=config.DRONE1_CSV_PATH,
+    traffic_logger=lambda src, data: log_traffic(src, data),
+    drone_id="drone1",
 )                                  # bridge for drone 1 (Scan)
 
 drone2_bridge = RadioBridge(
     r2_port,
     config.RADIO2_BAUD,
     exclude_ports_fn=lambda: [bridge.port] if bridge.port else [],
+    traffic_logger=lambda src, data: log_traffic(src, data),
+    drone_id="drone2",
 )                                  # bridge for drone 2 (Delivery)
 
 radio_lock = threading.RLock()
@@ -521,16 +517,31 @@ def generate():
 
 
 
+def _make_session_log_path(log_dir: str) -> str:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    candidate = os.path.join(log_dir, f"flight_{stamp}.log")
+    suffix = 1
+    while os.path.exists(candidate):
+        candidate = os.path.join(log_dir, f"flight_{stamp}_{suffix}.log")
+        suffix += 1
+    return candidate
+
+
 class FastSideBySideLogger:
+    """Async side-by-side TELEM/GCS logger keeping the last N entries per session file."""
+
     def __init__(
         self,
-        filepath: str,
-        max_bytes: int = MAX_BYTES,
-        backup_count: int = BACKUP_COUNT,
+        filepath: str = None,
+        max_entries: int = MAX_ENTRIES,
+        log_dir: str = LOG_DIR,
+        flush_interval: float = 1.0,
     ):
+        self._explicit_filepath = filepath
         self._filepath = filepath
-        self._max_bytes = max_bytes
-        self._backup_count = backup_count
+        self._log_dir = log_dir
+        self._max_entries = max(1, int(max_entries))
+        self._flush_interval = flush_interval
 
         self._q = queue.Queue(maxsize=MAX_QUEUE_SIZE)
         self._stop = threading.Event()
@@ -539,12 +550,18 @@ class FastSideBySideLogger:
         self._thread = None
         self.dropped = 0
 
+    @property
+    def filepath(self):
+        return self._filepath
+
     def _ensure_started(self) -> None:
-        """Lazy startup so imports or Flask's reloader don't spawn duplicate threads."""
+        """Lazy startup so imports or Flask's reloader don't create stray files or threads."""
         if self._started:
             return
         with self._start_lock:
             if not self._started:
+                if self._explicit_filepath is None:
+                    self._filepath = _make_session_log_path(self._log_dir)
                 os.makedirs(os.path.dirname(self._filepath) or ".", exist_ok=True)
                 self._thread = threading.Thread(
                     target=self._writer_loop, name="traffic-logger", daemon=True
@@ -564,6 +581,12 @@ class FastSideBySideLogger:
         except queue.Full:
             self.dropped += 1
 
+    def _header(self) -> str:
+        return (
+            f"{'TIMESTAMP':<23} | {'TELEM':<{COL_WIDTH}} | GCS\n"
+            f"{'-' * 23}-+-{'-' * COL_WIDTH}-+-{'-' * COL_WIDTH}\n"
+        )
+
     def _format_entry(self, ts: float, source: str, data) -> str:
         try:
             stamp = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
@@ -581,7 +604,7 @@ class FastSideBySideLogger:
         except Exception as exc:
             return f"{time.strftime('%Y-%m-%d %H:%M:%S')} | [LOGGER_ERR] {exc}\n"
 
-    def _open_file(self):
+    def _open_append(self):
         os.makedirs(os.path.dirname(self._filepath) or ".", exist_ok=True)
         is_new = (
             not os.path.exists(self._filepath)
@@ -589,43 +612,47 @@ class FastSideBySideLogger:
         )
         f = open(self._filepath, "a", encoding="utf-8", buffering=65536)
         if is_new:
-            header = (
-                f"{'TIMESTAMP':<23} | {'TELEM':<{COL_WIDTH}} | GCS\n"
-                f"{'-' * 23}-+-{'-' * COL_WIDTH}-+-{'-' * COL_WIDTH}\n"
-            )
-            f.write(header)
+            f.write(self._header())
             f.flush()
-            return f, len(header.encode("utf-8"))
-        return f, os.path.getsize(self._filepath)
+        return f
 
-    def _rotate_files(self) -> None:
-        if self._backup_count <= 0:
-            if os.path.exists(self._filepath):
-                os.remove(self._filepath)
-            return
-
-        for i in range(self._backup_count - 1, 0, -1):
-            src = f"{self._filepath}.{i}"
-            dst = f"{self._filepath}.{i + 1}"
-            if os.path.exists(src):
-                os.replace(src, dst)  # Safe overwrite on both Windows and Linux
-
-        if os.path.exists(self._filepath):
-            os.replace(self._filepath, f"{self._filepath}.1")
+    def _write_snapshot(self, entries) -> None:
+        os.makedirs(os.path.dirname(self._filepath) or ".", exist_ok=True)
+        tmp_path = f"{self._filepath}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as tmp:
+            tmp.write(self._header())
+            tmp.writelines(entries)
+            tmp.flush()
+        os.replace(tmp_path, self._filepath)
 
     def _writer_loop(self) -> None:
         f = None
-        current_size = 0
-        last_flush = time.monotonic()
+        entries = deque(maxlen=self._max_entries)
+        total_seen = 0
+        rolling_mode = False
+        pending_rewrite = False
+        wrote_any = False
+        last_flush = 0.0
 
         try:
-            f, current_size = self._open_file()
+            f = self._open_append()
 
             while not self._stop.is_set() or not self._q.empty():
                 batch = []
                 try:
                     batch.append(self._q.get(timeout=0.25))
                 except queue.Empty:
+                    if pending_rewrite and time.monotonic() - last_flush >= self._flush_interval:
+                        try:
+                            if f is not None:
+                                f.flush()
+                                f.close()
+                                f = None
+                            self._write_snapshot(entries)
+                            pending_rewrite = False
+                            last_flush = time.monotonic()
+                        except Exception:
+                            time.sleep(0.5)
                     continue
 
                 while len(batch) < BATCH_SIZE:
@@ -635,37 +662,48 @@ class FastSideBySideLogger:
                         break
 
                 try:
-                    if f is None:
-                        f, current_size = self._open_file()
-
-                    chunk = "".join(
+                    formatted = [
                         self._format_entry(ts, src, data) for ts, src, data in batch
-                    )
-                    f.write(chunk)
-                    current_size += len(chunk.encode("utf-8"))
+                    ]
+                    entries.extend(formatted)
+                    total_seen += len(formatted)
+
+                    if total_seen > self._max_entries:
+                        rolling_mode = True
+                        pending_rewrite = True
+                    else:
+                        if f is None:
+                            f = self._open_append()
+                        f.write("".join(formatted))
 
                     now = time.monotonic()
-                    if now - last_flush >= 1.0:
+                    if rolling_mode:
+                        if pending_rewrite and (not wrote_any or now - last_flush >= self._flush_interval):
+                            if f is not None:
+                                f.flush()
+                                f.close()
+                                f = None
+                            self._write_snapshot(entries)
+                            pending_rewrite = False
+                            wrote_any = True
+                            last_flush = now
+                    elif not wrote_any or now - last_flush >= self._flush_interval:
                         f.flush()
+                        wrote_any = True
                         last_flush = now
-
-                    if current_size >= self._max_bytes:
-                        f.flush()
-                        f.close()
-                        f = None
-                        self._rotate_files()
-                        f, current_size = self._open_file()
-                        last_flush = time.monotonic()
                 except Exception:
                     # One weird disk hiccup won't kill the logger thread
                     time.sleep(0.5)
         finally:
-            if f is not None:
-                try:
+            try:
+                if f is not None:
                     f.flush()
                     f.close()
-                except Exception:
-                    pass
+                    f = None
+                if pending_rewrite:
+                    self._write_snapshot(entries)
+            except Exception:
+                pass
 
     def close(self) -> None:
         self._stop.set()
@@ -673,7 +711,7 @@ class FastSideBySideLogger:
             self._thread.join(timeout=2.0)
 
 
-_logger = FastSideBySideLogger(LOG_FILE)
+_logger = FastSideBySideLogger(log_dir=LOG_DIR, max_entries=MAX_ENTRIES)
 
 
 def log_traffic(source: str, data) -> None:
@@ -1452,6 +1490,7 @@ def _terminal_cli_loop(flask_thread):
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
     os.makedirs(config.MISSION_DIR, exist_ok=True)
+    log_traffic("GCS", {"event": "session_start"})
 
     is_virtual_socket = bool(bridge.port and str(bridge.port).startswith("socket://"))
     interactive_startup = os.getenv("GCS_INTERACTIVE_PORTS", "0").lower() in ("1", "true", "yes")

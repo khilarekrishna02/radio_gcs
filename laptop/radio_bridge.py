@@ -19,10 +19,20 @@ except ImportError:
 
 class RadioBridge:
     """Owns the laptop ground-radio serial port. Do not open COM13 elsewhere."""
-    def __init__(self, port=RADIO_PORT, baud=RADIO_BAUD, exclude_ports_fn=None, targets_csv_path=None):
+    def __init__(
+        self,
+        port=RADIO_PORT,
+        baud=RADIO_BAUD,
+        exclude_ports_fn=None,
+        targets_csv_path=None,
+        traffic_logger=None,
+        drone_id=None,
+    ):
         self.port, self.baud = port, baud
         self.exclude_ports_fn = exclude_ports_fn
         self.targets_csv_path = targets_csv_path
+        self.traffic_logger = traffic_logger
+        self.drone_id = drone_id
         self.serial = None
         self.requests = RequestManager()
         self.lock = threading.Lock()
@@ -60,9 +70,22 @@ class RadioBridge:
                 writer.writerow([pid, round(float(coords["lat"]), 7), round(float(coords["lon"]), 7)])
         os.replace(tmp_path, self.targets_csv_path)
 
-    def _log_event(self, message):
+    def _emit_traffic(self, source, data):
+        logger = self.traffic_logger
+        if logger is None:
+            return
+        try:
+            if isinstance(data, dict) and self.drone_id and "drone" not in data:
+                data = {"drone": self.drone_id, **data}
+            logger(source, data)
+        except Exception:
+            pass
+
+    def _log_event(self, message, emit_traffic=True):
         self.events.append({"time": time.time(), "message": message})
         self.events = self.events[-100:]
+        if emit_traffic:
+            self._emit_traffic("GCS", {"event": message})
 
     def start(self):
         if self.running:
@@ -118,10 +141,12 @@ class RadioBridge:
                 typ = msg.get("type")
                 payload = msg.get("payload") or {}
                 if typ == "RESPONSE":
+                    self._emit_traffic("TELEM", {"type": "RESPONSE", "req_id": msg.get("request_id"), **payload})
                     self.requests.resolve(msg.get("request_id"), payload)
                 elif typ == "TELEMETRY":
                     first_telem = not self.telemetry.get("connected")
                     self.telemetry = {**payload, "connected": True, "last_update": self.last_rx}
+                    self._emit_traffic("TELEM", {"type": "TELEMETRY", **payload})
                     if first_telem:
                         self._log_event(f"Drone link connected ({payload.get('mode', 'UNKNOWN')}, {payload.get('armed', 'DISARMED')})")
 
@@ -143,17 +168,19 @@ class RadioBridge:
                         lat, lon = payload.get("lat"), payload.get("lon")
                         alt = payload.get("alt")
                         pos_str = f"lat={lat:.5f}, lon={lon:.5f}, alt={alt}m" if lat is not None else "no GPS fix"
-                        self._log_event(f"Telemetry alive: {cur_mode} | {pos_str}")
+                        self._log_event(f"Telemetry alive: {cur_mode} | {pos_str}", emit_traffic=False)
 
                 elif typ == "EVENT":
                     self.events.append({"time": self.last_rx, **payload})
                     self.events = self.events[-100:]
+                    self._emit_traffic("TELEM", {"type": "EVENT", **payload})
                 elif typ == "TARGET":
                     try:
                         pid = str(payload["pid"])
                         lat, lon = float(payload["lat"]), float(payload["lon"])
                     except (KeyError, TypeError, ValueError):
                         continue
+                    self._emit_traffic("TELEM", {"type": "TARGET", "pid": pid, "lat": lat, "lon": lon})
                     prev = self.detected_targets.get(pid)
                     changed = prev is None or prev["lat"] != lat or prev["lon"] != lon
                     if prev is None:
@@ -203,17 +230,30 @@ class RadioBridge:
         request_id = self.requests.create()
         wait_seconds = timeout or RADIO_TIMEOUT
         last_error = None
+        req_payload = payload or {}
+        if message_type == "MISSION_CHUNK" and isinstance(req_payload, dict) and "data" in req_payload:
+            logged_payload = {k: v for k, v in req_payload.items() if k != "data"}
+            logged_payload["data_len"] = len(req_payload["data"])
+        else:
+            logged_payload = req_payload
         for attempt in range(attempts):
             if attempt:
                 self.requests.rearm(request_id)
-            self._write(encode_message(message_type, payload or {}, request_id))
+            entry = {"type": message_type, "req_id": request_id, "payload": logged_payload}
+            if attempt:
+                entry["attempt"] = attempt + 1
+            self._emit_traffic("GCS", entry)
+            self._write(encode_message(message_type, req_payload, request_id))
             try:
                 response = self.requests.wait(request_id, wait_seconds)
                 if not response or not response.get("ok", False):
-                    raise RuntimeError((response or {}).get("message", "Pi returned an unsuccessful response"))
+                    err_msg = (response or {}).get("message", "Pi returned an unsuccessful response")
+                    self._emit_traffic("GCS", {"type": message_type, "req_id": request_id, "status": "error", "error": err_msg})
+                    raise RuntimeError(err_msg)
                 return response
             except TimeoutError as exc:
                 last_error = exc
+                self._emit_traffic("GCS", {"type": message_type, "req_id": request_id, "attempt": attempt + 1, "status": "timeout"})
         raise last_error or TimeoutError("Radio request failed")
 
     def send_mission_file(self, path, chunk_bytes=360):
