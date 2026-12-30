@@ -35,6 +35,8 @@ class RadioBridge:
         self.response_cache = {}
         self.vision_thread = None 
           # set by surveillance_loop once the Geotagger exists
+        self._auto_cam_lock = threading.Lock()
+        self._last_armed_state = None
 
     @property
     def port_open(self):
@@ -162,6 +164,45 @@ class RadioBridge:
                 self._command_busy = False
                 self._inflight_request_id = None
                 self._inflight_kind = None
+
+    def _auto_set_camera(self, should_run, reason):
+        vision = self.vision_thread
+        if vision is None:
+            return
+
+        def _worker():
+            with self._auto_cam_lock:
+                with self._state_lock:
+                    current_armed = self._last_armed_state
+                if should_run and current_armed == "DISARMED":
+                    return
+                if not should_run and current_armed == "ARMED":
+                    return
+                try:
+                    if should_run:
+                        if not vision.camera_running:
+                            vision.start_camera()
+                            self._event(f"Camera auto-started ({reason})")
+                    else:
+                        if vision.camera_running:
+                            vision.stop_camera()
+                            self._event(f"Camera auto-stopped ({reason}); annotating video")
+                except Exception as exc:
+                    action = "start" if should_run else "stop"
+                    self._event(f"Camera auto-{action} failed ({reason}): {exc}", "error")
+
+        threading.Thread(target=_worker, daemon=True, name="auto-camera").start()
+
+    def _on_armed_state(self, armed_state, start_reason="drone armed", stop_reason="drone disarmed after flight"):
+        if armed_state not in ("ARMED", "DISARMED"):
+            return
+        with self._state_lock:
+            prev_armed = self._last_armed_state
+            self._last_armed_state = armed_state
+        if armed_state == "ARMED" and prev_armed != "ARMED":
+            self._auto_set_camera(True, start_reason)
+        elif armed_state == "DISARMED" and prev_armed == "ARMED":
+            self._auto_set_camera(False, stop_reason)
 
     def _event(self, message, level="info", progress=None, total=None):
         payload = {"message": message, "level": level, "time": time.time()}
@@ -297,11 +338,13 @@ class RadioBridge:
             if p.get("operator_confirmed") is not True:
                 raise PermissionError("Operator confirmation is required")
             result = self.pixhawk.arm_vehicle()
+            self._on_armed_state("ARMED", start_reason="drone armed")
             return result, "Pixhawk armed and heartbeat state confirmed"
         if kind == "DISARM_REQUEST":
             if p.get("operator_confirmed") is not True:
                 raise PermissionError("Operator confirmation is required")
             result = self.pixhawk.disarm_vehicle()
+            self._on_armed_state("DISARMED", stop_reason="drone disarmed after flight")
             return result, "Pixhawk disarmed and heartbeat state confirmed"
         if kind == "MODE_REQUEST":
             if p.get("operator_confirmed") is not True:
@@ -314,6 +357,7 @@ class RadioBridge:
             if p.get("operator_confirmed") is not True:
                 raise PermissionError("Operator confirmation is required")
             result = self.pixhawk.start_mission()
+            self._on_armed_state("ARMED", start_reason="mission started")
             return result, "Mission start sequence completed"
         if kind in ("VISION_START", "VISION_STOP"):
             vision = self.vision_thread
@@ -366,6 +410,7 @@ class RadioBridge:
                     "gps_fix": t.get("gps_fix"),
                     "pixhawk_heartbeat_age": self.pixhawk.heartbeat_age(),
                 }
+                self._on_armed_state(payload.get("armed"))
                 vision = self.vision_thread
                 if vision is not None:
                     payload["vision"] = {

@@ -140,8 +140,15 @@ def prune_buffer(buf, now):
 class Geotagger:
     """Owns the RealSense camera and the YOLO model. No Pixhawk connection of its own."""
 
-    def __init__(self, model_path=MODEL_PATH, conf_threshold=CONF_THRESHOLD, on_annotation_done=None):
+    def __init__(
+        self,
+        model_path=MODEL_PATH,
+        conf_threshold=CONF_THRESHOLD,
+        on_annotation_done=None,
+        auto_start=False,
+    ):
         import pyrealsense2 as rs
+        self._rs = rs
         os.makedirs(OUTPUT_FOLDER, exist_ok=True)
         self.conf_threshold = conf_threshold
         self._cam_lock = threading.Lock()
@@ -182,16 +189,12 @@ class Geotagger:
         self.model_name = os.path.basename(str(resolved_model))
         self._place_model()
 
-        # ----- camera -----
+        # ----- camera (remains off on startup until flight starts or Start Camera is clicked) -----
         self.pipe = rs.pipeline()
         self.cfg = rs.config()
         self.cfg.enable_stream(rs.stream.color, RS_COLOR_W, RS_COLOR_H, rs.format.bgr8, RS_FPS)
-        profile = self.pipe.start(self.cfg)
-        intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-        self.K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]])
-        hfov, vfov = rs.rs2_fov(intr)
-        print(f"[INFO] Camera FOV - Horizontal: {hfov:.1f}\u00b0, Vertical: {vfov:.1f}\u00b0")
-        self.camera_running = True
+        self.K = None
+        self.camera_running = False
 
         # ----- ID management -----
         self.track_to_person = {}
@@ -204,7 +207,8 @@ class Geotagger:
         self.serial = 1
         self.frame = 0
 
-        self._start_recording_session()
+        if auto_start:
+            self.start_camera()
 
     # ---------- model ----------
     def _resolve_model_path(self, model_ref):
@@ -408,8 +412,13 @@ class Geotagger:
         with self._cam_lock:
             if self.camera_running:
                 return
-            print("[INFO] Resuming RealSense pipeline...")
-            self.pipe.start(self.cfg)
+            print("[INFO] Starting RealSense pipeline...")
+            profile = self.pipe.start(self.cfg)
+            if self.K is None:
+                intr = profile.get_stream(self._rs.stream.color).as_video_stream_profile().get_intrinsics()
+                self.K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]])
+                hfov, vfov = self._rs.rs2_fov(intr)
+                print(f"[INFO] Camera FOV - Horizontal: {hfov:.1f}\u00b0, Vertical: {vfov:.1f}\u00b0")
             self.camera_running = True
             self.rs_t0 = None   # re-sync RealSense -> system time after a restart
         self._start_recording_session()
